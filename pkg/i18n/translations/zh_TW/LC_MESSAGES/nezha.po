@@ -327,3 +327,30 @@ msgid ""
 msgstr ""
 "登入被拒絕：請求的 Origin 與面板收到的 Host 不一致。如果使用了反向代理，請確"
 "認它原樣轉發了瀏覽器的 Host 請求標頭（包括連接埠）。"
+
+#: cmd/dashboard/controller/backup.go:97
+#, c-format
+msgid "backup file exceeds the size limit (%d MiB)"
+msgstr "備份檔案超過大小上限（%d MiB）"
+
+#: cmd/dashboard/controller/backup.go:98
+#, c-format
+msgid "set the environment variable %s to raise the limit"
+msgstr "可設定環境變數 %s 調高上限"
+
+#: cmd/dashboard/controller/backup.go:100
+msgid "backup file exceeds the size limit"
+msgstr "備份檔案超過大小上限"
+
+#: cmd/dashboard/controller/backup.go:102
+#, c-format
+msgid "not enough free disk space in the data directory: %d MiB needed, %d MiB free"
+msgstr "資料目錄所在磁碟剩餘空間不足：需要 %d MiB，剩餘 %d MiB"
+
+#: cmd/dashboard/controller/backup.go:110
+msgid "another backup or restore operation is in progress"
+msgstr "另一個備份或還原作業正在進行"
+
+#: cmd/dashboard/controller/backup.go:144
+msgid "backup file is corrupt or has been modified"
+msgstr "備份檔案已損毀或遭到修改"
