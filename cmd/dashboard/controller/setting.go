@@ -198,7 +198,7 @@ func resolveOptionalBool(formValue *bool, current bool) bool {
 // @Summary Perform maintenance
 // @Security BearerAuth
 // @Schemes
-// @Description Perform system maintenance (SQLite VACUUM and TSDB maintenance)
+// @Description Perform system maintenance, as the weekly maintenance does: gives the free pages of the SQLite database back to the file system and runs the TSDB maintenance. SQLite is not compacted when it has few free pages (under 10% and under 64 MiB); a database in incremental auto_vacuum mode is compacted in short batches; another one gets a full VACUUM only when it is expected to take at most 3 s, otherwise it is skipped (see vacuum_recommended in GET /database/usage). Skips are logged. Returns an error while another database cleanup or maintenance runs.
 // @Tags admin required
 // @Produce json
 // @Success 200 {object} model.CommonResponse[any]

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"os"
 	"time"
 
@@ -17,10 +16,12 @@ import (
 // request (WAF, session checks, handlers) meets the lock, waits busy_timeout
 // (5 s) and then fails. A long VACUUM is therefore better run while the
 // dashboard restarts, before it opens HTTP and gRPC.
+// vacuumSecondsPerGiB is the upper end of the measured cold-cache VACUUM
+// rate (11-15 s per GiB left in the database). Tests raise it to make a
+// small database look long to compact.
+var vacuumSecondsPerGiB = 15.0
+
 const (
-	// vacuumSecondsPerGiB is the upper end of the measured cold-cache VACUUM
-	// rate (11-15 s per GiB left in the database).
-	vacuumSecondsPerGiB = 15
 	// vacuumRestartThresholdSeconds: an online VACUUM expected to take longer
 	// is not recommended. busy_timeout is 5 s; this keeps a 40% margin.
 	vacuumRestartThresholdSeconds = 3
@@ -40,9 +41,9 @@ const (
 
 // Replaced by tests.
 var (
-	execVacuum = func(ctx context.Context) error {
-		return DB.WithContext(ctx).Exec("VACUUM").Error
-	}
+	// execVacuum compacts the database and turns it to incremental
+	// auto_vacuum mode, so later maintenance needs no full VACUUM.
+	execVacuum = vacuumToIncremental
 	// restartSupervised reports whether a supervisor will start the
 	// dashboard again after it exits: systemd sets INVOCATION_ID for its
 	// services, and container runtimes leave these files.
@@ -88,20 +89,6 @@ func recommendVacuum(e *model.HistoryCleanupEstimate, restartAvailable bool) {
 	default:
 		e.RecommendedVacuumMode, e.RecommendationReason = model.HistoryVacuumModeOnline, model.HistoryVacuumReasonRestartUnavailable
 	}
-}
-
-// onlineVacuumSeconds is the expected duration of an online VACUUM of a
-// database that holds size bytes once compacted (at least 1).
-func onlineVacuumSeconds(size int64) int {
-	return max(int(math.Ceil(float64(size)/(1<<30)*vacuumSecondsPerGiB)), 1)
-}
-
-// scheduledVacuumTooLong reports whether the weekly maintenance would lock
-// the dashboard for longer than an online compaction is recommended for.
-// Nobody chose that downtime, so it is left to a cleanup compacting while
-// restarting, or to the manual maintenance.
-func scheduledVacuumTooLong(st dbFileStats) bool {
-	return onlineVacuumSeconds(st.usedSize()) > vacuumRestartThresholdSeconds
 }
 
 // vacuumMarker is the content of the pending, running and result markers.

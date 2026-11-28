@@ -43,7 +43,7 @@ var historyCleanupPause = 50 * time.Millisecond
 var diskFreeFunc = backup.DiskFree
 
 // dbMaintenanceMu is held by the operations that rewrite large parts of the
-// database: the history cleanup, VACUUM (PerformMaintenance) and applying a
+// database: the history cleanup, the SQLite maintenance (PerformMaintenance) and applying a
 // restore (backup.Options.DatabaseLock, from the pre-restore backup until the
 // restart). It is only taken with TryLock, so a request never waits behind a
 // long-running one.
@@ -142,6 +142,8 @@ type dbFileStats struct {
 	pageCount int64
 	freePages int64
 	walSize   int64
+	// autoVacuum is PRAGMA auto_vacuum: autoVacuumNone, Full or Incremental.
+	autoVacuum int64
 }
 
 func (s dbFileStats) size() int64     { return s.pageCount*s.pageSize + s.walSize }
@@ -154,7 +156,7 @@ func readDBFileStats(ctx context.Context) (dbFileStats, error) {
 	for _, p := range []struct {
 		pragma string
 		dst    *int64
-	}{{"page_size", &s.pageSize}, {"page_count", &s.pageCount}, {"freelist_count", &s.freePages}} {
+	}{{"page_size", &s.pageSize}, {"page_count", &s.pageCount}, {"freelist_count", &s.freePages}, {"auto_vacuum", &s.autoVacuum}} {
 		if err := db.Raw("PRAGMA " + p.pragma).Row().Scan(p.dst); err != nil {
 			return s, err
 		}
@@ -222,7 +224,10 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 		DiskFree:         diskFree,
 		DiskFreeKnown:    diskFreeKnown,
 		RestartAvailable: restartAvailable(st.path),
-		Job:              currentHistoryJob(),
+		// Computed from the current state, as the maintenance decides, so
+		// it clears once a compaction turns the database incremental.
+		VacuumRecommended: planSQLiteMaintenance(st) == maintenanceVacuumTooLong,
+		Job:               currentHistoryJob(),
 	}
 	available, err := serviceHistoryAvailable(ctx)
 	if err != nil {

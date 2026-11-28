@@ -71,8 +71,14 @@ type DatabaseUsage struct {
 	// RestartAvailable is true when the dashboard runs under systemd or in a
 	// container and can restart itself (the supervisor's restart policy
 	// itself cannot be seen); compacting while restarting needs it.
-	RestartAvailable bool  `json:"restart_available"`
-	HistoryRows      int64 `json:"history_rows"`
+	RestartAvailable bool `json:"restart_available"`
+	// VacuumRecommended is true when the database has enough free pages to
+	// compact but is not in incremental auto_vacuum mode, and a full VACUUM
+	// is expected to lock it too long for the periodic maintenance to run it
+	// online. A compaction while restarting (once) fixes both. Omitted when
+	// false; computed from the current state on every request.
+	VacuumRecommended bool  `json:"vacuum_recommended,omitempty"`
+	HistoryRows       int64 `json:"history_rows"`
 	// HistoryRowsApproximate is true when counting the rows timed out and
 	// HistoryRows was approximated from the ids.
 	HistoryRowsApproximate bool   `json:"history_rows_approximate,omitempty"`
