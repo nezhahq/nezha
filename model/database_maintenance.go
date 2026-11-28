@@ -77,8 +77,11 @@ type DatabaseUsage struct {
 	// is expected to lock it too long for the periodic maintenance to run it
 	// online. A compaction while restarting (once) fixes both. Omitted when
 	// false; computed from the current state on every request.
-	VacuumRecommended bool  `json:"vacuum_recommended,omitempty"`
-	HistoryRows       int64 `json:"history_rows"`
+	VacuumRecommended bool `json:"vacuum_recommended,omitempty"`
+	// CompactAvailable is always true: it tells clients that this dashboard
+	// has POST /database/compact. Dashboards without it omit the field.
+	CompactAvailable bool  `json:"compact_available,omitempty"`
+	HistoryRows      int64 `json:"history_rows"`
 	// HistoryRowsApproximate is true when counting the rows timed out and
 	// HistoryRows was approximated from the ids.
 	HistoryRowsApproximate bool   `json:"history_rows_approximate,omitempty"`

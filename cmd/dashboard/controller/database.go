@@ -74,7 +74,7 @@ var databaseUserErrors = []error{
 // @Summary Compact the database
 // @Security BearerAuth
 // @Schemes
-// @Description Compacts the SQLite database without deleting anything, as vacuum_mode says: online (VACUUM now; the dashboard does not answer meanwhile) or restart (the dashboard restarts and compacts before it serves; needs restart_available). The database is turned to incremental auto_vacuum mode, which clears vacuum_recommended. The job has compact_only set; poll GET /database/usage for its state. Only one cleanup, compaction, maintenance or restore runs at a time.
+// @Description Available when GET /database/usage returns compact_available. Compacts the SQLite database without deleting anything, as vacuum_mode says: online (VACUUM now; the dashboard does not answer meanwhile) or restart (the dashboard restarts and compacts before it serves; needs restart_available). The database is turned to incremental auto_vacuum mode, which clears vacuum_recommended. The job has compact_only set; poll GET /database/usage for its state. Only one cleanup, compaction, maintenance or restore runs at a time.
 // @Tags admin required
 // @Accept json
 // @param request body model.DatabaseCompactRequest true "Compaction request"

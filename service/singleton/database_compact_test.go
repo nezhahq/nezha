@@ -94,6 +94,7 @@ func TestDatabaseCompactionWhileRestartingDeletesNothing(t *testing.T) {
 	u, err := GetDatabaseUsage(context.Background(), 0)
 	require.NoError(t, err)
 	require.False(t, u.VacuumRecommended)
+	require.True(t, u.CompactAvailable)
 	require.True(t, u.Job.CompactOnly)
 }
 
@@ -136,6 +137,9 @@ func TestDatabaseCompactionWithoutHistoryTable(t *testing.T) {
 	available, err := serviceHistoryAvailable(context.Background())
 	require.NoError(t, err)
 	require.False(t, available)
+	u, err := GetDatabaseUsage(context.Background(), 0)
+	require.NoError(t, err)
+	require.True(t, u.CompactAvailable, "the compaction does not depend on service history")
 
 	_, err = StartDatabaseCompaction(model.HistoryVacuumModeOnline)
 	require.NoError(t, err)

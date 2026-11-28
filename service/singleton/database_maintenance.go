@@ -227,6 +227,7 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 		// Computed from the current state, as the maintenance decides, so
 		// it clears once a compaction turns the database incremental.
 		VacuumRecommended: planSQLiteMaintenance(st) == maintenanceVacuumTooLong,
+		CompactAvailable:  true,
 		Job:               currentHistoryJob(),
 	}
 	available, err := serviceHistoryAvailable(ctx)
