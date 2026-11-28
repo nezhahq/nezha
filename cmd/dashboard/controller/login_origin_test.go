@@ -20,7 +20,7 @@ import (
 	"github.com/nezhahq/nezha/service/singleton"
 )
 
-func TestCheckSameOriginDefaultPorts(t *testing.T) {
+func TestLoginSameOriginDefaultPorts(t *testing.T) {
 	cases := []struct {
 		host, origin string
 		want         bool
@@ -48,8 +48,21 @@ func TestCheckSameOriginDefaultPorts(t *testing.T) {
 		if tc.origin != "" {
 			r.Header.Set("Origin", tc.origin)
 		}
-		assert.Equal(t, tc.want, checkSameOrigin(r), "Host %q, Origin %q", tc.host, tc.origin)
+		assert.Equal(t, tc.want, loginSameOrigin(r), "Host %q, Origin %q", tc.host, tc.origin)
 	}
+}
+
+// checkSameOrigin also guards the debug WebSocket upgrade and keeps its exact
+// host:port comparison; only the password login treats default ports as absent.
+func TestCheckSameOriginKeepsExactComparison(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/ws/server", nil)
+	r.Host = "panel.example.com:443"
+	r.Header.Set("Origin", "https://panel.example.com")
+	assert.False(t, checkSameOrigin(r))
+	assert.True(t, loginSameOrigin(r))
+
+	r.Host = "panel.example.com"
+	assert.True(t, checkSameOrigin(r))
 }
 
 func TestHostWithoutDefaultPort(t *testing.T) {
@@ -61,111 +74,127 @@ func TestHostWithoutDefaultPort(t *testing.T) {
 	assert.Equal(t, "example.com", hostWithoutDefaultPort("https", "example.com"))
 }
 
-// A correct password is refused when Origin and Host disagree, with a message
-// that names the reverse proxy instead of the generic credential error, and
-// without counting the request against the WAF.
-func TestLoginOriginMismatchResponse(t *testing.T) {
+type loginAttempt struct {
+	host, origin, secFetchSite, password string
+}
+
+// newLoginRouter registers the login route the way routers() does: the
+// LoginHandler of the JWT middleware built from initParams(), behind the
+// /api/v1 body limit. The real-IP middleware is replaced by a fixed address.
+func newLoginRouter(t *testing.T) *gin.Engine {
+	t.Helper()
+	singleton.Conf.JWTSecretKey = jwtSessionTestMasterKey
+	pw, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.MinCost)
+	require.NoError(t, err)
+	require.NoError(t, singleton.DB.Model(&model.User{}).Where("id = ?", 100).Update("password", string(pw)).Error)
+
+	mw, err := jwt.New(initParams())
+	require.NoError(t, err)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("api/v1", func(c *gin.Context) {
+		c.Set(model.CtxKeyRealIPStr, "192.0.2.1")
+	}, restRequestBodyLimitMiddleware(restAPIRequestMaxBodyBytes))
+	api.POST("/login", mw.LoginHandler)
+	return r
+}
+
+func doLogin(t *testing.T, r *gin.Engine, a loginAttempt) (int, model.CommonResponse[model.LoginResponse]) {
+	t.Helper()
+	body, _ := json.Marshal(model.LoginRequest{Username: "victim", Password: a.password})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/login", bytes.NewReader(body))
+	req.Host = a.host
+	if a.origin != "" {
+		req.Header.Set("Origin", a.origin)
+	}
+	if a.secFetchSite != "" {
+		req.Header.Set("Sec-Fetch-Site", a.secFetchSite)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "ua")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	var resp model.CommonResponse[model.LoginResponse]
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp), w.Body.String())
+	return w.Code, resp
+}
+
+func wafRowCount(t *testing.T) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, singleton.DB.Model(&model.WAF{}).Count(&n).Error)
+	return n
+}
+
+// Requests go through the registered login handler. A correct password is
+// refused when Origin and Host disagree, with a message that names the reverse
+// proxy; a wrong password and a cross-site request keep the generic error.
+// All of them answer 200 with success=false, as before.
+func TestLoginHandlerResponses(t *testing.T) {
 	oldLocalizer := singleton.Localizer
 	singleton.Localizer = i18n.NewLocalizer("en_US", "nezha", "translations", i18n.Translations)
 	t.Cleanup(func() { singleton.Localizer = oldLocalizer })
 
+	const (
+		allowed  = "allowed"
+		mismatch = "mismatch"
+		generic  = "generic"
+	)
 	cases := []struct {
-		name, host, origin string
-		ok, mismatch       bool
+		name    string
+		attempt loginAttempt
+		want    string
+		wafRows int64
 	}{
-		{"same host", "panel.example.com", "https://panel.example.com", true, false},
-		{"no origin", "127.0.0.1:8008", "", true, false},
-		{"proxy rewrites Host", "127.0.0.1:8008", "https://panel.example.com", false, true},
-		{"proxy drops non-default port", "panel.example.com", "https://panel.example.com:8443", false, true},
-		{"Host carries default https port", "panel.example.com:443", "https://panel.example.com", true, false},
-		{"Origin carries default https port", "panel.example.com", "https://panel.example.com:443", true, false},
-		{"Host carries default http port", "panel.example.com:80", "http://panel.example.com", true, false},
-		{"https Origin against port 80", "panel.example.com:80", "https://panel.example.com", false, true},
+		{"same host", loginAttempt{"panel.example.com", "https://panel.example.com", "same-origin", "correct horse"}, allowed, 0},
+		{"no origin", loginAttempt{"127.0.0.1:8008", "", "", "correct horse"}, allowed, 0},
+		{"proxy rewrites Host", loginAttempt{"127.0.0.1:8008", "https://panel.example.com", "same-origin", "correct horse"}, mismatch, 0},
+		{"proxy drops non-default port", loginAttempt{"panel.example.com", "https://panel.example.com:8443", "same-origin", "correct horse"}, mismatch, 0},
+		{"Host carries default https port", loginAttempt{"panel.example.com:443", "https://panel.example.com", "same-origin", "correct horse"}, allowed, 0},
+		{"Origin carries default https port", loginAttempt{"panel.example.com", "https://panel.example.com:443", "same-origin", "correct horse"}, allowed, 0},
+		{"Host carries default http port", loginAttempt{"panel.example.com:80", "http://panel.example.com", "same-origin", "correct horse"}, allowed, 0},
+		{"https Origin against port 80", loginAttempt{"panel.example.com:80", "https://panel.example.com", "same-origin", "correct horse"}, mismatch, 0},
+		{"wrong password", loginAttempt{"panel.example.com", "https://panel.example.com", "same-origin", "wrong"}, generic, 1},
+		{"cross-site request", loginAttempt{"panel.example.com", "https://attacker.example.net", "cross-site", "correct horse"}, generic, 0},
+		{"cross-site request with matching Origin", loginAttempt{"panel.example.com", "https://panel.example.com", "cross-site", "correct horse"}, generic, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cleanup := setupJWTSessionTest(t)
 			defer cleanup()
+			r := newLoginRouter(t)
 
-			pw, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.MinCost)
-			require.NoError(t, err)
-			require.NoError(t, singleton.DB.Model(&model.User{}).Where("id = ?", 100).Update("password", string(pw)).Error)
-
-			ctx := newCtxForUser(0, "192.0.2.1", "ua")
-			body, _ := json.Marshal(model.LoginRequest{Username: "victim", Password: "correct horse"})
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/login", bytes.NewReader(body))
-			ctx.Request.Host = tc.host
-			if tc.origin != "" {
-				ctx.Request.Header.Set("Origin", tc.origin)
+			code, resp := doLogin(t, r, tc.attempt)
+			assert.Equal(t, http.StatusOK, code, "status code is unchanged")
+			switch tc.want {
+			case allowed:
+				assert.True(t, resp.Success, resp.Error)
+				assert.NotEmpty(t, resp.Data.Token)
+			case mismatch:
+				assert.False(t, resp.Success)
+				assert.Equal(t, loginOriginMismatchMessage(), resp.Error)
+				assert.Contains(t, resp.Error, "reverse proxy")
+			case generic:
+				assert.False(t, resp.Success)
+				assert.Equal(t, "ApiErrorUnauthorized", resp.Error)
 			}
-			ctx.Request.Header.Set("Content-Type", "application/json")
-			ctx.Request.Header.Set("User-Agent", "ua")
-			ctx.Set(model.CtxKeyRealIPStr, "192.0.2.1")
-
-			_, err = authenticator()(ctx)
-			if tc.ok {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorIs(t, err, errLoginOriginMismatch)
-			assert.True(t, ctx.GetBool(ctxKeyLoginOriginMismatch))
-
-			var wafRows int64
-			require.NoError(t, singleton.DB.Model(&model.WAF{}).Count(&wafRows).Error)
-			assert.Zero(t, wafRows, "an origin mismatch is not a failed password and must not feed the WAF")
-
-			w := httptest.NewRecorder()
-			resp, _ := gin.CreateTestContext(w)
-			resp.Set(ctxKeyLoginOriginMismatch, true)
-			unauthorized()(resp, http.StatusUnauthorized, err.Error())
-			assert.Equal(t, http.StatusOK, w.Code, "status code is unchanged")
-			var got model.CommonResponse[any]
-			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
-			assert.False(t, got.Success)
-			assert.Equal(t, loginOriginMismatchMessage(), got.Error)
-			assert.Contains(t, got.Error, "reverse proxy")
+			assert.Equal(t, tc.wafRows, wafRowCount(t), "an origin mismatch must not feed the WAF; a wrong password still does")
 		})
 	}
 }
 
-// Credential failures and cross-site requests keep the generic error.
-func TestLoginOtherFailuresKeepGenericError(t *testing.T) {
+// The new message follows the dashboard language.
+func TestLoginHandlerMismatchMessageIsLocalized(t *testing.T) {
 	cleanup := setupJWTSessionTest(t)
 	defer cleanup()
+	oldLocalizer := singleton.Localizer
+	singleton.Localizer = i18n.NewLocalizer("zh_CN", "nezha", "translations", i18n.Translations)
+	t.Cleanup(func() { singleton.Localizer = oldLocalizer })
 
-	pw, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.MinCost)
-	require.NoError(t, err)
-	require.NoError(t, singleton.DB.Model(&model.User{}).Where("id = ?", 100).Update("password", string(pw)).Error)
-
-	newLogin := func(password string) *gin.Context {
-		ctx := newCtxForUser(0, "192.0.2.1", "ua")
-		body, _ := json.Marshal(model.LoginRequest{Username: "victim", Password: password})
-		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/login", bytes.NewReader(body))
-		ctx.Request.Host = "panel.example.com"
-		ctx.Request.Header.Set("Origin", "https://panel.example.com")
-		ctx.Request.Header.Set("Content-Type", "application/json")
-		ctx.Set(model.CtxKeyRealIPStr, "192.0.2.1")
-		return ctx
-	}
-
-	ctx := newLogin("wrong")
-	_, err = authenticator()(ctx)
-	require.Equal(t, jwt.ErrFailedAuthentication, err)
-	assert.False(t, ctx.GetBool(ctxKeyLoginOriginMismatch))
-
-	ctx = newLogin("correct horse")
-	ctx.Request.Header.Set("Sec-Fetch-Site", "cross-site")
-	ctx.Request.Header.Set("Origin", "https://attacker.example.net")
-	_, err = authenticator()(ctx)
-	require.Equal(t, jwt.ErrFailedAuthentication, err)
-	assert.False(t, ctx.GetBool(ctxKeyLoginOriginMismatch))
-
-	w := httptest.NewRecorder()
-	resp, _ := gin.CreateTestContext(w)
-	unauthorized()(resp, http.StatusUnauthorized, err.Error())
-	var got model.CommonResponse[any]
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
-	assert.Equal(t, "ApiErrorUnauthorized", got.Error)
+	r := newLoginRouter(t)
+	_, resp := doLogin(t, r, loginAttempt{"127.0.0.1:8008", "https://panel.example.com", "same-origin", "correct horse"})
+	assert.False(t, resp.Success)
+	assert.Contains(t, resp.Error, "反向代理")
 }
 
 func TestLoginOriginMismatchLogIsThrottled(t *testing.T) {

@@ -63,6 +63,23 @@ func hostWithoutDefaultPort(scheme, host string) string {
 	return h
 }
 
+// loginSameOrigin is checkSameOrigin for the password login only: it also
+// treats the default port of the Origin's scheme as absent on both sides, so
+// Host "example.com:443" matches Origin "https://example.com". Other callers
+// of checkSameOrigin (the debug WebSocket origin check) keep the exact
+// comparison.
+func loginSameOrigin(r *http.Request) bool {
+	origin := r.Header["Origin"]
+	if len(origin) == 0 {
+		return true
+	}
+	u, err := url.Parse(origin[0])
+	if err != nil {
+		return false
+	}
+	return equalASCIIFold(hostWithoutDefaultPort(u.Scheme, u.Host), hostWithoutDefaultPort(u.Scheme, r.Host))
+}
+
 func boundedLogHost(host string) string {
 	if len(host) > loginOriginLogMaxHost {
 		return host[:loginOriginLogMaxHost] + "..."
