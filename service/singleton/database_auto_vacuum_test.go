@@ -152,6 +152,24 @@ func TestMaintenanceIncrementalVacuum(t *testing.T) {
 	require.False(t, u.VacuumRecommended)
 }
 
+// Each batch gives back a whole batch of pages, not just the one page a
+// single step of the statement frees.
+func TestIncrementalVacuumBatches(t *testing.T) {
+	newMaintenanceTestDB(t, true, 15000, 0.8)
+	free := stats(t).freePages
+	require.Greater(t, free, int64(2*incrementalVacuumBatchPages))
+
+	require.NoError(t, incrementalVacuumBatch(context.Background()))
+	require.Equal(t, free-incrementalVacuumBatchPages, stats(t).freePages)
+
+	free = stats(t).freePages
+	batches, err := runIncrementalVacuum(context.Background())
+	require.NoError(t, err)
+	want := int((free + incrementalVacuumBatchPages - 1) / incrementalVacuumBatchPages)
+	require.Equal(t, want, batches)
+	require.Zero(t, stats(t).freePages)
+}
+
 func TestMaintenanceSkipsFewFreePages(t *testing.T) {
 	newMaintenanceTestDB(t, false, 2000, 0.02)
 	before := stats(t)

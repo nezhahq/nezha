@@ -150,7 +150,7 @@ func runIncrementalVacuum(ctx context.Context) (batches int, err error) {
 		return 0, err
 	}
 	for free > 0 {
-		if err := db.Exec(fmt.Sprintf("PRAGMA incremental_vacuum(%d)", incrementalVacuumBatchPages)).Error; err != nil {
+		if err := incrementalVacuumBatch(ctx); err != nil {
 			return batches, err
 		}
 		batches++
@@ -171,6 +171,20 @@ func runIncrementalVacuum(ctx context.Context) (batches int, err error) {
 		}
 	}
 	return batches, nil
+}
+
+// incrementalVacuumBatch gives back up to incrementalVacuumBatchPages free
+// pages. SQLite frees one page per step of the statement, and Exec in
+// go-sqlite3 steps it only once, so the result rows are read to the end.
+func incrementalVacuumBatch(ctx context.Context) error {
+	rows, err := DB.WithContext(ctx).Raw(fmt.Sprintf("PRAGMA incremental_vacuum(%d)", incrementalVacuumBatchPages)).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+	}
+	return rows.Err()
 }
 
 // maintainSQLite runs the periodic SQLite maintenance. The caller holds
