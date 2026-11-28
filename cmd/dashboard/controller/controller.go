@@ -220,6 +220,7 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	auth.POST("/maintenance", restScopeMiddleware(model.ScopeAdminAll), adminHandler(runMaintenance))
 	auth.GET("/database/usage", restScopeMiddleware(model.ScopeAdminAll), adminHandler(getDatabaseUsage))
 	auth.POST("/database/history-cleanup", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startHistoryCleanup))
+	auth.POST("/database/compact", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startDatabaseCompaction))
 	registerFrontendRoutes(auth)
 	registerBackupRoutes(auth, patForbidden)
 

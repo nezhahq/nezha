@@ -514,20 +514,27 @@ func deleteHistoryWindows(ctx context.Context, steps []historyCleanupStep, progr
 	return nil
 }
 
+// failMaintenanceJob publishes job as failed with err.
+func failMaintenanceJob(job model.HistoryCleanupJob, step string, err error) {
+	if job.CompactOnly {
+		log.Printf("NEZHA>> database compaction failed: %v", err)
+	} else {
+		log.Printf("NEZHA>> service history cleanup failed after deleting %d rows: %v", job.DeletedRows, err)
+	}
+	// The job, error included, is answered to the admin page: the SQLite
+	// error text (paths, statements) only goes to the log, and the job names
+	// the failed step, like the generic "database error" of the endpoints.
+	job.State = model.HistoryCleanupFailed
+	job.Error = historyJobError(job.DeletedRows, step)
+	job.FinishedAt = formatJobTime(time.Now())
+	setHistoryJob(job)
+}
+
 // runHistoryCleanup runs the job and reports whether it keeps
 // dbMaintenanceMu: a job that restarts the dashboard holds it until exit.
 func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 	ctx := context.Background()
-	// The job, error included, is answered to the admin page: the SQLite
-	// error text (paths, statements) only goes to the log, and the job names
-	// the failed step, like the generic "database error" of the endpoints.
-	fail := func(step string, err error) {
-		log.Printf("NEZHA>> service history cleanup failed after deleting %d rows: %v", job.DeletedRows, err)
-		job.State = model.HistoryCleanupFailed
-		job.Error = historyJobError(job.DeletedRows, step)
-		job.FinishedAt = formatJobTime(time.Now())
-		setHistoryJob(job)
-	}
+	fail := func(step string, err error) { failMaintenanceJob(job, step, err) }
 	before, err := readDBFileStats(ctx)
 	if err != nil {
 		fail("reading the database statistics failed", err)
@@ -540,7 +547,14 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 		fail("deleting the rows failed", err)
 		return false
 	}
+	return compactAfterJob(ctx, job, dbPath, before)
+}
 
+// compactAfterJob compacts the database as job.VacuumMode says, after the
+// deletes of a cleanup or for a compaction alone, and reports whether the
+// job keeps dbMaintenanceMu (a compaction while restarting).
+func compactAfterJob(ctx context.Context, job model.HistoryCleanupJob, dbPath string, before dbFileStats) bool {
+	fail := func(step string, err error) { failMaintenanceJob(job, step, err) }
 	if job.VacuumMode == model.HistoryVacuumModeRestart {
 		if err := requestVacuumOnRestart(job, dbPath, before.size()); err != nil {
 			fail("the compaction could not be scheduled", err)
@@ -573,7 +587,11 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 	job.State = model.HistoryCleanupSucceeded
 	job.FinishedAt = formatJobTime(time.Now())
 	setHistoryJob(job)
-	log.Printf("NEZHA>> service history cleanup: deleted %d rows older than %d days, freed %d bytes", job.DeletedRows, job.RetentionDays, job.FreedSize)
+	if job.CompactOnly {
+		log.Printf("NEZHA>> database compaction: freed %d bytes", job.FreedSize)
+	} else {
+		log.Printf("NEZHA>> service history cleanup: deleted %d rows older than %d days, freed %d bytes", job.DeletedRows, job.RetentionDays, job.FreedSize)
+	}
 	return false
 }
 
@@ -581,6 +599,55 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 // rows already deleted and the failed step, the details are in the log.
 func historyJobError(deletedRows int64, step string) string {
 	return fmt.Sprintf("deleted %d rows, but %s; see the dashboard log for details", deletedRows, step)
+}
+
+// StartDatabaseCompaction compacts the database online or while the
+// dashboard restarts, without deleting anything: it never runs the deletes
+// of the history cleanup. It shares the job state and dbMaintenanceMu with
+// the cleanup, and works whether or not service history is kept in SQLite.
+func StartDatabaseCompaction(vacuumMode string) (model.HistoryCleanupJob, error) {
+	if vacuumMode != model.HistoryVacuumModeOnline && vacuumMode != model.HistoryVacuumModeRestart {
+		return model.HistoryCleanupJob{}, ErrInvalidVacuumMode
+	}
+	if DB == nil {
+		return model.HistoryCleanupJob{}, errors.New("the database is not open")
+	}
+	// As in StartHistoryCleanup, take the lock before reading the
+	// database, so a request during a VACUUM learns that it is busy.
+	if !dbMaintenanceMu.TryLock() {
+		return model.HistoryCleanupJob{}, ErrDatabaseBusy
+	}
+	st, err := readDBFileStats(context.Background())
+	if err != nil {
+		dbMaintenanceMu.Unlock()
+		return model.HistoryCleanupJob{}, err
+	}
+	dbPath := st.path
+	if vacuumMode == model.HistoryVacuumModeRestart && !restartAvailable(dbPath) {
+		dbMaintenanceMu.Unlock()
+		return model.HistoryCleanupJob{}, ErrRestartUnavailable
+	}
+	state := model.HistoryCleanupVacuuming
+	if vacuumMode == model.HistoryVacuumModeRestart {
+		state = model.HistoryCleanupRestarting
+	}
+	job := model.HistoryCleanupJob{
+		State:       state,
+		CompactOnly: true,
+		Vacuum:      true,
+		VacuumMode:  vacuumMode,
+		StartedAt:   formatJobTime(time.Now()),
+	}
+	if dbPath != "" {
+		_ = os.Remove(vacuumMarkerPath(dbPath, vacuumResultFile))
+	}
+	setHistoryJob(job)
+	go func() {
+		if !compactAfterJob(context.Background(), job, dbPath, st) {
+			dbMaintenanceMu.Unlock()
+		}
+	}()
+	return job, nil
 }
 
 // vacuumHasSpace reports whether VACUUM can run: it writes the compacted copy

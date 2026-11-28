@@ -112,8 +112,11 @@ type HistoryCleanupEstimate struct {
 // HistoryCleanupJob is the state of the last (or running) cleanup since the
 // dashboard started.
 type HistoryCleanupJob struct {
-	State         string `json:"state"`
-	RetentionDays int    `json:"retention_days"`
+	State string `json:"state"`
+	// CompactOnly marks a compaction started by POST /database/compact,
+	// which deletes nothing. Omitted for a history cleanup.
+	CompactOnly   bool `json:"compact_only,omitempty"`
+	RetentionDays int  `json:"retention_days"`
 	// Vacuum is VacuumMode != "none", kept for older clients.
 	Vacuum        bool   `json:"vacuum"`
 	VacuumMode    string `json:"vacuum_mode"`
@@ -131,6 +134,12 @@ type HistoryCleanupRequest struct {
 	// online (true) or none (false), as older clients send.
 	VacuumMode string `json:"vacuum_mode,omitempty"`
 	Vacuum     bool   `json:"vacuum,omitempty"`
+}
+
+// DatabaseCompactRequest starts a compaction alone. VacuumMode is online or
+// restart; nothing is deleted.
+type DatabaseCompactRequest struct {
+	VacuumMode string `json:"vacuum_mode"`
 }
 
 // VacuumModeOrDefault returns the requested mode, or the one the older

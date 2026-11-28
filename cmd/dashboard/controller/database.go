@@ -70,6 +70,29 @@ var databaseUserErrors = []error{
 	singleton.ErrDatabaseBusy,
 }
 
+// Compact the database
+// @Summary Compact the database
+// @Security BearerAuth
+// @Schemes
+// @Description Compacts the SQLite database without deleting anything, as vacuum_mode says: online (VACUUM now; the dashboard does not answer meanwhile) or restart (the dashboard restarts and compacts before it serves; needs restart_available). The database is turned to incremental auto_vacuum mode, which clears vacuum_recommended. The job has compact_only set; poll GET /database/usage for its state. Only one cleanup, compaction, maintenance or restore runs at a time.
+// @Tags admin required
+// @Accept json
+// @param request body model.DatabaseCompactRequest true "Compaction request"
+// @Produce json
+// @Success 200 {object} model.CommonResponse[model.HistoryCleanupJob]
+// @Router /database/compact [post]
+func startDatabaseCompaction(c *gin.Context) (*model.HistoryCleanupJob, error) {
+	var req model.DatabaseCompactRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		return nil, err
+	}
+	job, err := singleton.StartDatabaseCompaction(req.VacuumMode)
+	if err != nil {
+		return nil, localizeDatabaseError(err)
+	}
+	return &job, nil
+}
+
 // localizeDatabaseError returns the user-facing errors of the database
 // maintenance endpoints through the gettext catalogue. Clients decide what to
 // do from the response data (history_available, job.state), never from these

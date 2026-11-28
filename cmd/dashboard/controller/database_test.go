@@ -44,6 +44,19 @@ func TestHistoryCleanupRejectsInvalidBody(t *testing.T) {
 	}
 }
 
+// A compaction takes only online or restart; it has no retention and
+// nothing to delete.
+func TestDatabaseCompactRejectsInvalidBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, body := range []string{"", "{", "{}", `{"vacuum_mode":"none"}`, `{"vacuum_mode":"later"}`, `{"vacuum_mode":1}`} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/api/v1/database/compact", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		_, err := startDatabaseCompaction(c)
+		require.Error(t, err, body)
+	}
+}
+
 // The database maintenance errors are in the catalogue: English is the
 // msgid, and the Chinese catalogues translate them.
 func TestDatabaseErrorsAreLocalized(t *testing.T) {

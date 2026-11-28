@@ -142,7 +142,11 @@ func requestVacuumOnRestart(job model.HistoryCleanupJob, dbPath string, sizeBefo
 		return err
 	}
 	setHistoryJob(job)
-	log.Printf("NEZHA>> service history cleanup: deleted %d rows older than %d days, restarting to compact the database", job.DeletedRows, job.RetentionDays)
+	if job.CompactOnly {
+		log.Println("NEZHA>> database compaction: restarting to compact the database")
+	} else {
+		log.Printf("NEZHA>> service history cleanup: deleted %d rows older than %d days, restarting to compact the database", job.DeletedRows, job.RetentionDays)
+	}
 	time.Sleep(restartAnnounceDelay)
 	RequestRestart()
 	return nil
