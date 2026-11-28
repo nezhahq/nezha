@@ -356,7 +356,7 @@ msgid "backup file is corrupt or has been modified"
 msgstr "備份檔案已損毀或遭到修改"
 
 #: cmd/dashboard/controller/backup.go:112
-#: cmd/dashboard/controller/database.go:77
+#: cmd/dashboard/controller/database.go:81
 msgid "another database cleanup or maintenance is in progress"
 msgstr "另一個資料庫清理或維護作業正在進行"
 
@@ -368,3 +368,11 @@ msgstr "保留天數必須介於 %d 到 %d 之間"
 #: cmd/dashboard/controller/database.go:75
 msgid "service history is not stored in the SQLite database"
 msgstr "服務監控歷史未儲存在 SQLite 資料庫中"
+
+#: cmd/dashboard/controller/database.go:77
+msgid "vacuum mode must be none, online or restart"
+msgstr "壓縮方式必須是 none、online 或 restart"
+
+#: cmd/dashboard/controller/database.go:79
+msgid "the dashboard cannot restart itself, so it cannot compact the database while restarting"
+msgstr "面板無法自動重新啟動，不能使用「重新啟動時壓縮」"
