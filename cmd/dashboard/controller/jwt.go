@@ -22,6 +22,8 @@ const (
 	jwtClaimUserID = "uid"
 	jwtClaimKeyID  = "keyId"
 	jwtKeyIDBytes  = 32
+	// jwtLastUsedWriteInterval is how stale a session's last_used_at may get.
+	jwtLastUsedWriteInterval = time.Minute
 )
 
 func uaHash(c *gin.Context) string {
@@ -174,9 +176,17 @@ func identityHandler() func(c *gin.Context) any {
 			return nil
 		}
 
-		_ = singleton.DB.Model(&model.JWTSession{}).
-			Where("key_id = ?", keyID).
-			Update("last_used_at", now).Error
+		// last_used_at is only shown to the user, so it is written at most
+		// once per jwtLastUsedWriteInterval: a write on every request makes
+		// each one wait for SQLite's write lock behind maintenance and agent
+		// reports. Revocation, expiry and token_version are still read above
+		// on every request. A last_used_at in the future (clock set back) is
+		// rewritten at once.
+		if since := now.Sub(sess.LastUsedAt); since < 0 || since >= jwtLastUsedWriteInterval {
+			_ = singleton.DB.Model(&model.JWTSession{}).
+				Where("key_id = ?", keyID).
+				Update("last_used_at", now).Error
+		}
 
 		c.Set(jwtClaimKeyID, keyID)
 		return &user

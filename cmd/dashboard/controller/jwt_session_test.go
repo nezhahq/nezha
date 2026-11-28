@@ -107,6 +107,54 @@ func TestIdentityHandlerHappyPath(t *testing.T) {
 	assert.Equal(t, uint64(100), u.ID)
 }
 
+// last_used_at is written at most once per jwtLastUsedWriteInterval, while
+// revocation is still checked on every request.
+func TestIdentityHandlerThrottlesLastUsedAt(t *testing.T) {
+	cleanup := setupJWTSessionTest(t)
+	defer cleanup()
+
+	user := model.User{Common: model.Common{ID: 100}, TokenVersion: 7}
+	claims, err := issueJWTSession(newCtxForUser(0, "192.0.2.10", "ua"), &user, 1)
+	require.NoError(t, err)
+	keyID := claims[jwtClaimKeyID].(string)
+	authenticate := func() any {
+		verify := newCtxForUser(0, "192.0.2.10", "ua")
+		verify.Set("JWT_PAYLOAD", jwt.MapClaims{
+			jwtClaimUserID: claims[jwtClaimUserID],
+			jwtClaimKeyID:  keyID,
+		})
+		return identityHandler()(verify)
+	}
+	setLastUsed := func(at time.Time) {
+		require.NoError(t, singleton.DB.Model(&model.JWTSession{}).Where("key_id = ?", keyID).Update("last_used_at", at).Error)
+	}
+	lastUsed := func() time.Time {
+		var sess model.JWTSession
+		require.NoError(t, singleton.DB.First(&sess, "key_id = ?", keyID).Error)
+		return sess.LastUsedAt
+	}
+
+	recent := time.Now().Add(-jwtLastUsedWriteInterval / 2).Truncate(time.Second)
+	setLastUsed(recent)
+	require.NotNil(t, authenticate())
+	require.WithinDuration(t, recent, lastUsed(), time.Millisecond, "a recent last_used_at is not rewritten")
+
+	stale := time.Now().Add(-2 * jwtLastUsedWriteInterval)
+	setLastUsed(stale)
+	require.NotNil(t, authenticate())
+	require.WithinDuration(t, time.Now(), lastUsed(), 5*time.Second, "a stale last_used_at is rewritten")
+
+	future := time.Now().Add(time.Hour)
+	setLastUsed(future)
+	require.NotNil(t, authenticate())
+	require.WithinDuration(t, time.Now(), lastUsed(), 5*time.Second, "a last_used_at in the future is rewritten")
+
+	// A session revoked right after a write is rejected though last_used_at
+	// is not due for another write.
+	require.NoError(t, singleton.DB.Model(&model.JWTSession{}).Where("key_id = ?", keyID).Update("revoked_at", time.Now()).Error)
+	require.Nil(t, authenticate())
+}
+
 func TestIdentityHandlerRejectsMismatchedClaimUID(t *testing.T) {
 	cleanup := setupJWTSessionTest(t)
 	defer cleanup()
