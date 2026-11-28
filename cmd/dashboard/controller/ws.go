@@ -94,7 +94,9 @@ func checkSameOrigin(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	return equalASCIIFold(u.Host, r.Host)
+	// Default ports are compared as absent: "https://example.com" names the
+	// same origin as Host "example.com:443".
+	return equalASCIIFold(hostWithoutDefaultPort(u.Scheme, u.Host), hostWithoutDefaultPort(u.Scheme, r.Host))
 }
 
 // Websocket server stream

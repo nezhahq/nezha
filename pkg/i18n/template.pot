@@ -315,3 +315,10 @@ msgstr ""
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr ""
+
+#: cmd/dashboard/controller/login_origin.go:39
+msgid ""
+"Login was refused because the request Origin does not match the Host "
+"received by the dashboard. If you use a reverse proxy, make sure it forwards "
+"the original Host header, including the port."
+msgstr ""
