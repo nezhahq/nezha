@@ -212,8 +212,11 @@ func jwtSessionStillLive(tx *gorm.DB, keyID string, userID uint64) bool {
 func authenticator() func(c *gin.Context) (any, error) {
 	return func(c *gin.Context) (any, error) {
 		var loginVals model.LoginRequest
-		if !checkSameOrigin(c.Request) || c.GetHeader("Sec-Fetch-Site") == "cross-site" {
+		if c.GetHeader("Sec-Fetch-Site") == "cross-site" {
 			return nil, jwt.ErrFailedAuthentication
+		}
+		if !checkSameOrigin(c.Request) {
+			return nil, refuseLoginOriginMismatch(c)
 		}
 		if c.ContentType() != "application/json" {
 			return nil, jwt.ErrMissingLoginValues
@@ -262,9 +265,13 @@ func authorizator() func(data any, c *gin.Context) bool {
 
 func unauthorized() func(c *gin.Context, code int, message string) {
 	return func(c *gin.Context, code int, message string) {
+		errMsg := "ApiErrorUnauthorized"
+		if c.GetBool(ctxKeyLoginOriginMismatch) {
+			errMsg = loginOriginMismatchMessage()
+		}
 		c.JSON(http.StatusOK, model.CommonResponse[any]{
 			Success: false,
-			Error:   "ApiErrorUnauthorized",
+			Error:   errMsg,
 		})
 	}
 }

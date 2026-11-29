@@ -318,3 +318,12 @@ msgstr "故障"
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr "用户 ID 未指定"
+
+#: cmd/dashboard/controller/login_origin.go:39
+msgid ""
+"Login was refused because the request Origin does not match the Host "
+"received by the dashboard. If you use a reverse proxy, make sure it forwards "
+"the original Host header, including the port."
+msgstr ""
+"登录被拒绝：请求的 Origin 与面板收到的 Host 不一致。如果使用了反向代理，请确"
+"认它原样转发了浏览器的 Host 请求头（包括端口）。"
