@@ -20,7 +20,7 @@ import (
 	"github.com/nezhahq/nezha/service/singleton"
 )
 
-func TestLoginSameOriginDefaultPorts(t *testing.T) {
+func TestCheckSameOriginDefaultPorts(t *testing.T) {
 	cases := []struct {
 		host, origin string
 		want         bool
@@ -48,21 +48,50 @@ func TestLoginSameOriginDefaultPorts(t *testing.T) {
 		if tc.origin != "" {
 			r.Header.Set("Origin", tc.origin)
 		}
-		assert.Equal(t, tc.want, loginSameOrigin(r), "Host %q, Origin %q", tc.host, tc.origin)
+		assert.Equal(t, tc.want, checkSameOrigin(r), "Host %q, Origin %q", tc.host, tc.origin)
 	}
 }
 
-// checkSameOrigin also guards the debug WebSocket upgrade and keeps its exact
-// host:port comparison; only the password login treats default ports as absent.
-func TestCheckSameOriginKeepsExactComparison(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/ws/server", nil)
-	r.Host = "panel.example.com:443"
-	r.Header.Set("Origin", "https://panel.example.com")
-	assert.False(t, checkSameOrigin(r))
-	assert.True(t, loginSameOrigin(r))
+// The WebSocket upgrade must accept exactly the origins the password login
+// accepts; otherwise a Host with the default port logs in but every live-data,
+// terminal and file-manager connection is refused with 403.
+func TestWebSocketOriginMatchesLogin(t *testing.T) {
+	cleanup := setupJWTSessionTest(t)
+	defer cleanup()
+	oldDebug := singleton.Conf.Debug
+	// Restore before cleanup() resets singleton.Conf (defers run in reverse).
+	defer func() { singleton.Conf.Debug = oldDebug; InitUpgrader() }()
 
-	r.Host = "panel.example.com"
-	assert.True(t, checkSameOrigin(r))
+	cases := []struct {
+		host, origin string
+		want         bool
+	}{
+		{"panel.example.com", "https://panel.example.com", true},
+		{"panel.example.com:443", "https://panel.example.com", true},
+		{"panel.example.com", "https://panel.example.com:443", true},
+		{"panel.example.com:80", "https://panel.example.com", false},
+		{"panel.example.com", "https://other.example.com", false},
+		{"panel.example.com", "null", false},
+	}
+	for _, debug := range []bool{false, true} {
+		singleton.Conf.Debug = debug
+		InitUpgrader()
+		for _, tc := range cases {
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/ws/server", nil)
+			r.Host = tc.host
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Upgrade", "websocket")
+			r.Header.Set("Sec-WebSocket-Version", "13")
+			r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+			w := httptest.NewRecorder()
+			_, err := upgrader.Upgrade(w, r, nil)
+			require.Error(t, err, "the recorder cannot be hijacked")
+			originAllowed := w.Code != http.StatusForbidden
+			assert.Equal(t, tc.want, originAllowed, "debug %v, Host %q, Origin %q", debug, tc.host, tc.origin)
+			assert.Equal(t, tc.want, checkSameOrigin(r), "the password login applies the same rule")
+		}
+	}
 }
 
 func TestHostWithoutDefaultPort(t *testing.T) {
@@ -101,7 +130,8 @@ func newLoginRouter(t *testing.T) *gin.Engine {
 
 func doLogin(t *testing.T, r *gin.Engine, a loginAttempt) (int, model.CommonResponse[model.LoginResponse]) {
 	t.Helper()
-	body, _ := json.Marshal(model.LoginRequest{Username: "victim", Password: a.password})
+	body, err := json.Marshal(model.LoginRequest{Username: "victim", Password: a.password})
+	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/login", bytes.NewReader(body))
 	req.Host = a.host
 	if a.origin != "" {
@@ -157,6 +187,9 @@ func TestLoginHandlerResponses(t *testing.T) {
 		{"wrong password", loginAttempt{"panel.example.com", "https://panel.example.com", "same-origin", "wrong"}, generic, 1},
 		{"cross-site request", loginAttempt{"panel.example.com", "https://attacker.example.net", "cross-site", "correct horse"}, generic, 0},
 		{"cross-site request with matching Origin", loginAttempt{"panel.example.com", "https://panel.example.com", "cross-site", "correct horse"}, generic, 0},
+		// "Origin: null" (sandboxed frames, some privacy tools) names no host,
+		// so the reverse-proxy hint would mislead.
+		{"opaque null Origin", loginAttempt{"panel.example.com", "null", "same-origin", "correct horse"}, generic, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,9 +225,17 @@ func TestLoginHandlerMismatchMessageIsLocalized(t *testing.T) {
 	t.Cleanup(func() { singleton.Localizer = oldLocalizer })
 
 	r := newLoginRouter(t)
+	var logBuf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+	lastLoginOriginLog.Store(0)
+	t.Cleanup(func() { lastLoginOriginLog.Store(0) })
+
 	_, resp := doLogin(t, r, loginAttempt{"127.0.0.1:8008", "https://panel.example.com", "same-origin", "correct horse"})
 	assert.False(t, resp.Success)
 	assert.Contains(t, resp.Error, "反向代理")
+	assert.Contains(t, logBuf.String(), `login refused: request Origin host "panel.example.com" does not match Host "127.0.0.1:8008"`)
 }
 
 func TestLoginOriginMismatchLogIsThrottled(t *testing.T) {

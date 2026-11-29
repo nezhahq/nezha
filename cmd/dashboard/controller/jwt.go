@@ -215,7 +215,7 @@ func authenticator() func(c *gin.Context) (any, error) {
 		if c.GetHeader("Sec-Fetch-Site") == "cross-site" {
 			return nil, jwt.ErrFailedAuthentication
 		}
-		if !loginSameOrigin(c.Request) {
+		if !checkSameOrigin(c.Request) {
 			return nil, refuseLoginOriginMismatch(c)
 		}
 		if c.ContentType() != "application/json" {

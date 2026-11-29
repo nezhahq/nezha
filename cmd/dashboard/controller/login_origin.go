@@ -3,13 +3,12 @@ package controller
 import (
 	"errors"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync/atomic"
 	"time"
 
+	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
 
 	"github.com/nezhahq/nezha/service/singleton"
@@ -39,45 +38,16 @@ func loginOriginMismatchMessage() string {
 	return singleton.Localizer.T("Login was refused because the request Origin does not match the Host received by the dashboard. If you use a reverse proxy, make sure it forwards the original Host header, including the port.")
 }
 
-// hostWithoutDefaultPort drops the port from host when it is the default port
-// of scheme, so "example.com:443" and "example.com" compare equal for https.
-// The scheme always comes from the Origin, so this never matches a different
-// scheme or a non-default port.
-func hostWithoutDefaultPort(scheme, host string) string {
-	var defaultPort string
-	switch strings.ToLower(scheme) {
-	case "https":
-		defaultPort = "443"
-	case "http":
-		defaultPort = "80"
-	default:
-		return host
-	}
-	h, port, err := net.SplitHostPort(host)
-	if err != nil || port != defaultPort {
-		return host
-	}
-	if strings.Contains(h, ":") {
-		return "[" + h + "]"
-	}
-	return h
-}
-
-// loginSameOrigin is checkSameOrigin for the password login only: it also
-// treats the default port of the Origin's scheme as absent on both sides, so
-// Host "example.com:443" matches Origin "https://example.com". Other callers
-// of checkSameOrigin (the debug WebSocket origin check) keep the exact
-// comparison.
-func loginSameOrigin(r *http.Request) bool {
+func originHost(r *http.Request) string {
 	origin := r.Header["Origin"]
 	if len(origin) == 0 {
-		return true
+		return ""
 	}
 	u, err := url.Parse(origin[0])
 	if err != nil {
-		return false
+		return ""
 	}
-	return equalASCIIFold(hostWithoutDefaultPort(u.Scheme, u.Host), hostWithoutDefaultPort(u.Scheme, r.Host))
+	return u.Host
 }
 
 func boundedLogHost(host string) string {
@@ -95,19 +65,19 @@ func logLoginOriginMismatch(r *http.Request) {
 	if now-last < int64(loginOriginLogInterval) || !lastLoginOriginLog.CompareAndSwap(last, now) {
 		return
 	}
-	var originHost string
-	if origin := r.Header["Origin"]; len(origin) > 0 {
-		if u, err := url.Parse(origin[0]); err == nil {
-			originHost = u.Host
-		}
-	}
 	// #nosec G706 -- both values are printed with %q, which escapes CR/LF and
 	// other control characters, and are length-bounded by boundedLogHost.
 	log.Printf("NEZHA>> login refused: request Origin host %q does not match Host %q; check that the reverse proxy forwards the original Host header, including the port",
-		boundedLogHost(originHost), boundedLogHost(r.Host))
+		boundedLogHost(originHost(r)), boundedLogHost(r.Host))
 }
 
 func refuseLoginOriginMismatch(c *gin.Context) error {
+	// An opaque Origin such as "null" (sandboxed frames, some privacy tools)
+	// names no host, so it cannot be a proxy rewriting Host; the reverse-proxy
+	// hint would mislead, so keep the generic error for it.
+	if originHost(c.Request) == "" {
+		return jwt.ErrFailedAuthentication
+	}
 	c.Set(ctxKeyLoginOriginMismatch, true)
 	logLoginOriginMismatch(c.Request)
 	return errLoginOriginMismatch

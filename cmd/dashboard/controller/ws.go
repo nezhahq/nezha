@@ -25,7 +25,11 @@ import (
 var upgrader *websocket.Upgrader
 
 func InitUpgrader() {
-	var checkOrigin func(r *http.Request) bool
+	// Use checkSameOrigin instead of gorilla's built-in exact host:port check,
+	// so WebSocket accepts exactly the origins the password login accepts;
+	// otherwise a Host carrying the default port could log in while every
+	// live-data, terminal and file-manager connection got 403.
+	checkOrigin := checkSameOrigin
 
 	// Allow CORS from loopback addresses in debug mode
 	if singleton.Conf.Debug {
@@ -85,6 +89,33 @@ func equalASCIIFold(s, t string) bool {
 	return s == t
 }
 
+// hostWithoutDefaultPort drops the port from host when it is the default port
+// of scheme, so "example.com:443" and "example.com" compare equal for https.
+// The scheme always comes from the Origin, so this never matches a different
+// scheme or a non-default port.
+func hostWithoutDefaultPort(scheme, host string) string {
+	var defaultPort string
+	switch strings.ToLower(scheme) {
+	case "https":
+		defaultPort = "443"
+	case "http":
+		defaultPort = "80"
+	default:
+		return host
+	}
+	h, port, err := net.SplitHostPort(host)
+	if err != nil || port != defaultPort {
+		return host
+	}
+	if strings.Contains(h, ":") {
+		return "[" + h + "]"
+	}
+	return h
+}
+
+// checkSameOrigin guards both the password login and the WebSocket upgrade.
+// It treats the default port of the Origin's scheme as absent on both sides,
+// so Host "example.com:443" matches Origin "https://example.com".
 func checkSameOrigin(r *http.Request) bool {
 	origin := r.Header["Origin"]
 	if len(origin) == 0 {
@@ -94,7 +125,7 @@ func checkSameOrigin(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	return equalASCIIFold(u.Host, r.Host)
+	return equalASCIIFold(hostWithoutDefaultPort(u.Scheme, u.Host), hostWithoutDefaultPort(u.Scheme, r.Host))
 }
 
 // Websocket server stream
