@@ -14,7 +14,7 @@ import (
 // @Summary Get database usage
 // @Security BearerAuth
 // @Schemes
-// @Description Size of the SQLite database, service history statistics and the state of the history cleanup. With retention_days, also estimates the rows a cleanup would delete and the space it would free.
+// @Description Size of the SQLite database, service history statistics and the state of the history cleanup. history_rows is reused for 30 s (until a cleanup finishes); a count that takes over 3 s is approximated from the row ids and history_rows_approximate is set. With retention_days, also estimates the rows a cleanup would delete and the space it would free.
 // @Tags admin required
 // @param retention_days query int false "Retention in days to estimate (1-3650)"
 // @Produce json

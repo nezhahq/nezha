@@ -33,6 +33,7 @@ func newHistoryCleanupTestDB(t *testing.T) {
 	historyCleanupPause = 0
 	diskFreeFunc = func(string) (int64, error) { return 0, errors.New("unknown") }
 	setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupIdle})
+	forgetHistoryCount()
 	t.Cleanup(func() {
 		// A job still running would use the closed database.
 		dbMaintenanceMu.Lock()
@@ -41,6 +42,7 @@ func newHistoryCleanupTestDB(t *testing.T) {
 		DB, TSDBShared, BackupShared = originalDB, originalTSDB, originalBackup
 		historyCleanupPause, diskFreeFunc = originalPause, originalDiskFree
 		setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupIdle})
+		forgetHistoryCount()
 	})
 }
 
@@ -422,4 +424,43 @@ func TestHistoryCleanupReleasesTheLockOnRefusal(t *testing.T) {
 	require.ErrorIs(t, err, ErrServiceHistoryUnavailable)
 	require.True(t, dbMaintenanceMu.TryLock())
 	dbMaintenanceMu.Unlock()
+}
+
+// The usage counts the rows once per historyCountTTL, approximates them from
+// the ids when the count times out, and counts again after a job finished.
+func TestDatabaseUsageBoundsAndCachesTheRowCount(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	f := seedHistory(t, time.Now(), 3)
+	total := int64(f.kept + f.deleted)
+
+	usage, err := GetDatabaseUsage(context.Background(), 0)
+	require.NoError(t, err)
+	require.Equal(t, total, usage.HistoryRows)
+	require.False(t, usage.HistoryRowsApproximate)
+
+	// Within the TTL the cached count is returned.
+	require.NoError(t, DB.Exec("DELETE FROM service_histories WHERE id = (SELECT MAX(id) FROM service_histories)").Error)
+	usage, err = GetDatabaseUsage(context.Background(), 0)
+	require.NoError(t, err)
+	require.Equal(t, total, usage.HistoryRows)
+
+	// A finished job drops the cache; a count that times out is
+	// approximated from the ids and marked.
+	original := historyCountTimeout
+	historyCountTimeout = time.Nanosecond
+	t.Cleanup(func() { historyCountTimeout = original })
+	setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupSucceeded})
+	var span int64
+	require.NoError(t, DB.Raw("SELECT MAX(id) - MIN(id) + 1 FROM service_histories").Row().Scan(&span))
+	usage, err = GetDatabaseUsage(context.Background(), 0)
+	require.NoError(t, err)
+	require.Equal(t, span, usage.HistoryRows)
+	require.True(t, usage.HistoryRowsApproximate)
+
+	historyCountTimeout = original
+	forgetHistoryCount()
+	usage, err = GetDatabaseUsage(context.Background(), 0)
+	require.NoError(t, err)
+	require.Equal(t, total-1, usage.HistoryRows)
+	require.False(t, usage.HistoryRowsApproximate)
 }

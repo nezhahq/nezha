@@ -229,7 +229,8 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 	}
 	u.HistoryAvailable = true
 	db := DB.WithContext(ctx)
-	if err := db.Model(&model.ServiceHistory{}).Count(&u.HistoryRows).Error; err != nil {
+	u.HistoryRows, u.HistoryRowsApproximate, err = countHistoryRows(ctx)
+	if err != nil {
 		return nil, err
 	}
 	var oldest sql.NullTime
@@ -249,6 +250,60 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 		u.Estimate = e
 	}
 	return u, nil
+}
+
+// historyCountTTL is how long a row count is reused. The usage is polled
+// while a job runs, and counting a large table on a cold cache takes
+// seconds, during which the read holds off the writers.
+const historyCountTTL = 30 * time.Second
+
+// historyCountTimeout bounds the exact row count. Tests shorten it.
+var historyCountTimeout = historyEstimateTimeout
+
+var (
+	historyCountMu sync.Mutex
+	historyCount   struct {
+		rows        int64
+		approximate bool
+		at          time.Time
+	}
+)
+
+// forgetHistoryCount drops the cached row count; a finished job changed it.
+func forgetHistoryCount() {
+	historyCountMu.Lock()
+	historyCount.at = time.Time{}
+	historyCountMu.Unlock()
+}
+
+// countHistoryRows counts the service history rows within
+// historyEstimateTimeout and otherwise approximates the count from the ids
+// (exact when no row was deleted in between). The result is reused for
+// historyCountTTL.
+func countHistoryRows(ctx context.Context) (int64, bool, error) {
+	historyCountMu.Lock()
+	defer historyCountMu.Unlock()
+	if !historyCount.at.IsZero() && time.Since(historyCount.at) < historyCountTTL {
+		return historyCount.rows, historyCount.approximate, nil
+	}
+	var rows int64
+	approximate := false
+	countCtx, cancel := context.WithTimeout(ctx, historyCountTimeout)
+	err := DB.WithContext(countCtx).Model(&model.ServiceHistory{}).Count(&rows).Error
+	cancel()
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, false, ctx.Err()
+		}
+		log.Printf("NEZHA>> service history usage: exact count failed, approximating: %v", err)
+		var span sql.NullInt64
+		if err := DB.WithContext(ctx).Raw("SELECT MAX(id) - MIN(id) + 1 FROM service_histories").Row().Scan(&span); err != nil {
+			return 0, false, err
+		}
+		rows, approximate = span.Int64, true
+	}
+	historyCount.rows, historyCount.approximate, historyCount.at = rows, approximate, time.Now()
+	return rows, approximate, nil
 }
 
 // estimateHistoryCleanup counts the rows a cleanup would delete and scales
@@ -322,6 +377,9 @@ func setHistoryJob(job model.HistoryCleanupJob) {
 	historyJobMu.Lock()
 	historyJob = job
 	historyJobMu.Unlock()
+	if job.State == model.HistoryCleanupSucceeded || job.State == model.HistoryCleanupFailed {
+		forgetHistoryCount()
+	}
 }
 
 // StartHistoryCleanup starts deleting service history older than
