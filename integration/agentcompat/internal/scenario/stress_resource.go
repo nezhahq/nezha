@@ -164,7 +164,11 @@ func captureSettledStressWindow(
 		if extra == 0 {
 			window.Samples = append([]processharness.Sample(nil), window.Samples...)
 		}
+		droppedRSS := window.Samples[0].RSSBytes
 		copy(window.Samples, window.Samples[1:])
+		// Carry forward any higher RSS from shifted-out samples so settling a
+		// transient FD spike never drops an observed RSS peak from the window.
+		window.Samples[0].RSSBytes = max(window.Samples[0].RSSBytes, droppedRSS)
 		window.Samples[len(window.Samples)-1] = sample
 		if spec.ObserveSample != nil {
 			if err := spec.ObserveSample(ctx, sample); err != nil {

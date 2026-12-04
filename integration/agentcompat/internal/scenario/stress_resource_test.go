@@ -375,6 +375,72 @@ func TestStress_SettledWindowForwardsFDObservationFlagAndObserverErrors(t *testi
 	require.Equal(t, []int{33, 33, 33, 34, 33}, windowFDCounts(window))
 }
 
+func TestStress_SettledWindowPreservesEndRSSPeakWhenFinalFDRecovers(t *testing.T) {
+	identity, err := NewStressDashboardProcess(101)
+	require.NoError(t, err)
+	baseline := stressWindowWithFDs(101, 100, []int{33, 33, 33, 33, 33})
+
+	for _, testCase := range []struct {
+		name     string
+		extraFDs []int
+	}{
+		{name: "single_shift", extraFDs: []int{33}},
+		{name: "multi_shift", extraFDs: []int{34, 33}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			initialEnd := stressWindowWithFDs(101, 100, []int{33, 33, 33, 33, 34})
+			initialEnd.Samples[0].RSSBytes = 100 + 67108865
+			extraCalls := 0
+
+			settledEnd, err := captureSettledStressWindow(
+				t.Context(),
+				processharness.WindowSpec{PID: 101, Interval: time.Nanosecond},
+				stressResourceSettleMaxExtraSamples,
+				func(context.Context, processharness.WindowSpec) (processharness.Window, error) {
+					return initialEnd, nil
+				},
+				func(pid int, _ bool) (processharness.Sample, error) {
+					fd := testCase.extraFDs[extraCalls]
+					extraCalls++
+					return processharness.Sample{PID: pid, RSSBytes: 100, NonStdioFDCount: fd, TCPListenerCount: 2}, nil
+				},
+			)
+
+			require.NoError(t, err)
+			require.Equal(t, len(testCase.extraFDs), extraCalls)
+			require.Equal(t, 33, settledEnd.Samples[len(settledEnd.Samples)-1].NonStdioFDCount)
+			_, err = EvaluateStressResource(StressProcessWindows{Process: identity, Baseline: baseline, End: settledEnd})
+			require.ErrorIs(t, err, ErrStressRSSLimit)
+		})
+	}
+}
+
+func TestStress_SettledWindowPreservesBaselineRSSPeakWhenFinalFDRecovers(t *testing.T) {
+	identity, err := NewStressDashboardProcess(101)
+	require.NoError(t, err)
+	initialBaseline := stressWindowWithFDs(101, 100, []int{33, 33, 33, 33, 34})
+	initialBaseline.Samples[0].RSSBytes = 500
+	end := stressWindowWithFDs(101, 500+67108864, []int{33, 33, 33, 33, 33})
+
+	settledBaseline, err := captureSettledStressWindow(
+		t.Context(),
+		processharness.WindowSpec{PID: 101, Interval: time.Nanosecond},
+		stressResourceSettleMaxExtraSamples,
+		func(context.Context, processharness.WindowSpec) (processharness.Window, error) {
+			return initialBaseline, nil
+		},
+		func(pid int, _ bool) (processharness.Sample, error) {
+			return processharness.Sample{PID: pid, RSSBytes: 100, NonStdioFDCount: 33, TCPListenerCount: 2}, nil
+		},
+	)
+
+	require.NoError(t, err)
+	evaluation, err := EvaluateStressResource(StressProcessWindows{Process: identity, Baseline: settledBaseline, End: end})
+	require.NoError(t, err)
+	require.Equal(t, uint64(500), evaluation.Baseline.RSSBytes)
+	require.Equal(t, uint64(67108864), evaluation.RSSDeltaBytes)
+}
+
 func windowFDCounts(window processharness.Window) []int {
 	counts := make([]int, len(window.Samples))
 	for index, sample := range window.Samples {
