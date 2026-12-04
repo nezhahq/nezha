@@ -366,3 +366,60 @@ func TestHistoryCleanupSkipsVacuumOnFullDisk(t *testing.T) {
 	require.Equal(t, int64(f.deleted), job.DeletedRows)
 	require.Equal(t, model.HistoryVacuumInsufficientDisk, job.VacuumSkipped)
 }
+
+// A cleanup requested while VACUUM holds the database reports it busy right
+// away, before reading anything; while the database is locked, the usage
+// fails instead of claiming there is no history table.
+func TestHistoryCleanupBusyBeforeReadingTheDatabase(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	seedHistory(t, time.Now(), 0)
+	sqlDB, err := DB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, DB.Exec("PRAGMA busy_timeout = 100").Error)
+
+	// Another connection holds SQLite's exclusive lock, as VACUUM does.
+	st, err := readDBFileStats(context.Background())
+	require.NoError(t, err)
+	other, err := gorm.Open(sqlite.Open(st.path), &gorm.Config{})
+	require.NoError(t, err)
+	otherDB, err := other.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = otherDB.Close() })
+	conn, err := otherDB.Conn(context.Background())
+	require.NoError(t, err)
+	_, err = conn.ExecContext(context.Background(), "BEGIN EXCLUSIVE")
+	require.NoError(t, err)
+
+	dbMaintenanceMu.Lock()
+	started := time.Now()
+	_, err = StartHistoryCleanup(30, model.HistoryVacuumModeOnline)
+	require.ErrorIs(t, err, ErrDatabaseBusy)
+	require.Less(t, time.Since(started), 50*time.Millisecond, "refused without waiting for the database")
+	dbMaintenanceMu.Unlock()
+
+	_, err = GetDatabaseUsage(context.Background(), 0)
+	require.Error(t, err, "a locked database is not a missing history table")
+	_, err = StartHistoryCleanup(30, model.HistoryVacuumModeOnline)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrServiceHistoryUnavailable)
+	require.True(t, dbMaintenanceMu.TryLock(), "a failed start releases the lock")
+	dbMaintenanceMu.Unlock()
+
+	_, err = conn.ExecContext(context.Background(), "ROLLBACK")
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	usage, err := GetDatabaseUsage(context.Background(), 0)
+	require.NoError(t, err)
+	require.True(t, usage.HistoryAvailable)
+}
+
+// Validation failures after the lock is taken release it.
+func TestHistoryCleanupReleasesTheLockOnRefusal(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	require.NoError(t, DB.Migrator().DropTable(&model.ServiceHistory{}))
+	_, err := StartHistoryCleanup(30, model.HistoryVacuumModeNone)
+	require.ErrorIs(t, err, ErrServiceHistoryUnavailable)
+	require.True(t, dbMaintenanceMu.TryLock())
+	dbMaintenanceMu.Unlock()
+}

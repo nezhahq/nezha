@@ -120,8 +120,19 @@ func ValidHistoryRetentionDays(days int) bool {
 	return days >= model.HistoryCleanupMinRetentionDays && days <= model.HistoryCleanupMaxRetentionDays
 }
 
-func serviceHistoryAvailable() bool {
-	return DB != nil && !TSDBEnabled() && DB.Migrator().HasTable(&model.ServiceHistory{})
+// serviceHistoryAvailable reports whether service history is kept in the
+// SQLite database. Unlike Migrator().HasTable, a failed lookup (a locked
+// database) is an error, not a missing table.
+func serviceHistoryAvailable(ctx context.Context) (bool, error) {
+	if DB == nil || TSDBEnabled() {
+		return false, nil
+	}
+	var n int64
+	err := DB.WithContext(ctx).Raw("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'service_histories'").Row().Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 type dbFileStats struct {
@@ -209,7 +220,11 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 		RestartAvailable: restartAvailable(st.path),
 		Job:              currentHistoryJob(),
 	}
-	if !serviceHistoryAvailable() {
+	available, err := serviceHistoryAvailable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
 		return u, nil
 	}
 	u.HistoryAvailable = true
@@ -322,7 +337,23 @@ func StartHistoryCleanup(retentionDays int, vacuumMode string) (model.HistoryCle
 	default:
 		return model.HistoryCleanupJob{}, ErrInvalidVacuumMode
 	}
-	if !serviceHistoryAvailable() {
+	// Take the lock before reading the database: during a VACUUM the reads
+	// below would wait for SQLite's busy timeout and then fail, and the
+	// caller must learn that the database is busy instead.
+	if !dbMaintenanceMu.TryLock() {
+		return model.HistoryCleanupJob{}, ErrDatabaseBusy
+	}
+	locked := true
+	defer func() {
+		if locked {
+			dbMaintenanceMu.Unlock()
+		}
+	}()
+	available, err := serviceHistoryAvailable(context.Background())
+	if err != nil {
+		return model.HistoryCleanupJob{}, err
+	}
+	if !available {
 		return model.HistoryCleanupJob{}, ErrServiceHistoryUnavailable
 	}
 	st, err := readDBFileStats(context.Background())
@@ -332,9 +363,6 @@ func StartHistoryCleanup(retentionDays int, vacuumMode string) (model.HistoryCle
 	dbPath := st.path
 	if vacuumMode == model.HistoryVacuumModeRestart && !restartAvailable(dbPath) {
 		return model.HistoryCleanupJob{}, ErrRestartUnavailable
-	}
-	if !dbMaintenanceMu.TryLock() {
-		return model.HistoryCleanupJob{}, ErrDatabaseBusy
 	}
 	job := model.HistoryCleanupJob{
 		State:         model.HistoryCleanupDeleting,
@@ -352,6 +380,7 @@ func StartHistoryCleanup(retentionDays int, vacuumMode string) (model.HistoryCle
 		_ = os.Remove(vacuumMarkerPath(dbPath, vacuumResultFile))
 	}
 	setHistoryJob(job)
+	locked = false // the worker owns the lock now
 	go func() {
 		if !runHistoryCleanup(job, dbPath) {
 			dbMaintenanceMu.Unlock()
