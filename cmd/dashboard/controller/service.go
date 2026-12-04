@@ -206,7 +206,7 @@ func queryServiceHistoryFromDB(c *gin.Context, serviceID uint64, period tsdb.Que
 
 	var histories []model.ServiceHistory
 	if err := singleton.DB.Where("service_id = ? AND server_id != 0 AND created_at >= ?", serviceID, since).
-		Order("server_id, created_at").Find(&histories).Error; err != nil {
+		Order("created_at").Find(&histories).Error; err != nil {
 		return nil, err
 	}
 
@@ -367,7 +367,7 @@ func queryServerServicesFromDB(serverID uint64, serverName string, period tsdb.Q
 
 	var histories []model.ServiceHistory
 	if err := singleton.DB.Where("server_id = ? AND created_at >= ?", serverID, since).
-		Order("service_id, created_at").Find(&histories).Error; err != nil {
+		Order("created_at").Find(&histories).Error; err != nil {
 		return nil, err
 	}
 

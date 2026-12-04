@@ -5,6 +5,8 @@ import (
 	"log"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/tsdb"
 )
@@ -76,19 +78,22 @@ func InitTSDB() error {
 }
 
 // migrateServiceHistory prepares the SQLite service history table used when
-// TSDB is off, and drops the single-column created_at index of earlier
-// releases: the composite index starts with created_at and serves the same
-// queries. Failing to drop it only costs space, so it is logged.
+// TSDB is off. It drops the four-column index of earlier releases before
+// AutoMigrate builds the (service_id, created_at) and (server_id, created_at)
+// indexes, so the new indexes can reuse the freed pages instead of growing
+// the file. Both steps run in one transaction: if building an index fails
+// (the TSDB disk-full fallback starts anyway), the old index is kept and the
+// time range queries keep an index to search.
 func migrateServiceHistory() error {
-	if err := DB.AutoMigrate(model.ServiceHistory{}); err != nil {
-		return err
-	}
-	if DB.Migrator().HasIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCreatedAtIndex) {
-		if err := DB.Migrator().DropIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCreatedAtIndex); err != nil {
-			log.Printf("NEZHA>> Warning: failed to drop index %s: %v", model.LegacyServiceHistoryCreatedAtIndex, err)
+	return DB.Transaction(func(tx *gorm.DB) error {
+		m := tx.Migrator()
+		if m.HasTable(&model.ServiceHistory{}) && m.HasIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCompositeIndex) {
+			if err := m.DropIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCompositeIndex); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return tx.AutoMigrate(model.ServiceHistory{})
+	})
 }
 
 func TSDBEnabled() bool {

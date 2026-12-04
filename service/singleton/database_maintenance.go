@@ -341,8 +341,8 @@ func estimateHistoryCleanup(ctx context.Context, days int, st dbFileStats, total
 	now := time.Now()
 	cond, args := historyCleanupCondition(historyCleanupSteps(now, days))
 	countCtx, cancel := context.WithTimeout(ctx, historyEstimateTimeout)
-	// The orphan condition makes this one scan of the composite index, which
-	// holds every column it reads.
+	// The orphan condition makes this one scan of the table; past the
+	// timeout the estimate falls back to approximateDeletableRows.
 	err := DB.WithContext(countCtx).Model(&model.ServiceHistory{}).
 		Where(cond, args...).Count(&e.DeletableRows).Error
 	cancel()
