@@ -25,8 +25,9 @@ type Sample struct {
 }
 
 type Window struct {
-	PID     int      `json:"pid"`
-	Samples []Sample `json:"samples"`
+	PID          int      `json:"pid"`
+	Samples      []Sample `json:"samples"`
+	PeakRSSBytes uint64   `json:"peak_rss_bytes,omitempty"`
 }
 
 type WindowSpec struct {

@@ -82,7 +82,7 @@ func stressWindowMaxima(process StressProcessIdentity, window processharness.Win
 	if process.PID < 1 || window.PID != process.PID || len(window.Samples) != contract.ResourceSampleCount {
 		return StressResourceMaxima{}, fmt.Errorf("process=%s window PID=%d samples=%d: %w", process.key(), window.PID, len(window.Samples), ErrStressProcessWindow)
 	}
-	maxima := StressResourceMaxima{}
+	maxima := StressResourceMaxima{RSSBytes: window.PeakRSSBytes}
 	for _, sample := range window.Samples {
 		if sample.PID != process.PID || sample.PID < 1 {
 			return StressResourceMaxima{}, fmt.Errorf("process=%s sample PID=%d: %w", process.key(), sample.PID, ErrStressProcessWindow)
@@ -163,12 +163,14 @@ func captureSettledStressWindow(
 		}
 		if extra == 0 {
 			window.Samples = append([]processharness.Sample(nil), window.Samples...)
+			for _, existing := range window.Samples {
+				window.PeakRSSBytes = max(window.PeakRSSBytes, existing.RSSBytes)
+			}
 		}
-		droppedRSS := window.Samples[0].RSSBytes
+		// Record the observed RSS high-water mark on the window itself so
+		// shifted-out peaks stay enforced without mutating retained samples.
+		window.PeakRSSBytes = max(window.PeakRSSBytes, sample.RSSBytes)
 		copy(window.Samples, window.Samples[1:])
-		// Carry forward any higher RSS from shifted-out samples so settling a
-		// transient FD spike never drops an observed RSS peak from the window.
-		window.Samples[0].RSSBytes = max(window.Samples[0].RSSBytes, droppedRSS)
 		window.Samples[len(window.Samples)-1] = sample
 		if spec.ObserveSample != nil {
 			if err := spec.ObserveSample(ctx, sample); err != nil {

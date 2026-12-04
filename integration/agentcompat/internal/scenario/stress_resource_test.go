@@ -379,17 +379,34 @@ func TestStress_SettledWindowPreservesEndRSSPeakWhenFinalFDRecovers(t *testing.T
 	identity, err := NewStressDashboardProcess(101)
 	require.NoError(t, err)
 	baseline := stressWindowWithFDs(101, 100, []int{33, 33, 33, 33, 33})
+	const overLimitRSS uint64 = 100 + 67108865
 
 	for _, testCase := range []struct {
-		name     string
-		extraFDs []int
+		name        string
+		extraFDs    []int
+		extraRSS    []uint64
+		wantSampleR []uint64
 	}{
-		{name: "single_shift", extraFDs: []int{33}},
-		{name: "multi_shift", extraFDs: []int{34, 33}},
+		{
+			name:        "single_shift",
+			extraFDs:    []int{33},
+			extraRSS:    []uint64{105},
+			wantSampleR: []uint64{101, 102, 103, 104, 105},
+		},
+		{
+			name:        "multi_shift",
+			extraFDs:    []int{34, 33},
+			extraRSS:    []uint64{105, 106},
+			wantSampleR: []uint64{102, 103, 104, 105, 106},
+		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			initialEnd := stressWindowWithFDs(101, 100, []int{33, 33, 33, 33, 34})
-			initialEnd.Samples[0].RSSBytes = 100 + 67108865
+			initialEnd.Samples[0].RSSBytes = overLimitRSS
+			initialEnd.Samples[1].RSSBytes = 101
+			initialEnd.Samples[2].RSSBytes = 102
+			initialEnd.Samples[3].RSSBytes = 103
+			initialEnd.Samples[4].RSSBytes = 104
 			extraCalls := 0
 
 			settledEnd, err := captureSettledStressWindow(
@@ -401,14 +418,17 @@ func TestStress_SettledWindowPreservesEndRSSPeakWhenFinalFDRecovers(t *testing.T
 				},
 				func(pid int, _ bool) (processharness.Sample, error) {
 					fd := testCase.extraFDs[extraCalls]
+					rss := testCase.extraRSS[extraCalls]
 					extraCalls++
-					return processharness.Sample{PID: pid, RSSBytes: 100, NonStdioFDCount: fd, TCPListenerCount: 2}, nil
+					return processharness.Sample{PID: pid, RSSBytes: rss, NonStdioFDCount: fd, TCPListenerCount: 2}, nil
 				},
 			)
 
 			require.NoError(t, err)
 			require.Equal(t, len(testCase.extraFDs), extraCalls)
 			require.Equal(t, 33, settledEnd.Samples[len(settledEnd.Samples)-1].NonStdioFDCount)
+			require.Equal(t, overLimitRSS, settledEnd.PeakRSSBytes)
+			require.Equal(t, testCase.wantSampleR, windowRSSBytes(settledEnd))
 			_, err = EvaluateStressResource(StressProcessWindows{Process: identity, Baseline: baseline, End: settledEnd})
 			require.ErrorIs(t, err, ErrStressRSSLimit)
 		})
@@ -420,6 +440,10 @@ func TestStress_SettledWindowPreservesBaselineRSSPeakWhenFinalFDRecovers(t *test
 	require.NoError(t, err)
 	initialBaseline := stressWindowWithFDs(101, 100, []int{33, 33, 33, 33, 34})
 	initialBaseline.Samples[0].RSSBytes = 500
+	initialBaseline.Samples[1].RSSBytes = 101
+	initialBaseline.Samples[2].RSSBytes = 102
+	initialBaseline.Samples[3].RSSBytes = 103
+	initialBaseline.Samples[4].RSSBytes = 104
 	end := stressWindowWithFDs(101, 500+67108864, []int{33, 33, 33, 33, 33})
 
 	settledBaseline, err := captureSettledStressWindow(
@@ -430,15 +454,25 @@ func TestStress_SettledWindowPreservesBaselineRSSPeakWhenFinalFDRecovers(t *test
 			return initialBaseline, nil
 		},
 		func(pid int, _ bool) (processharness.Sample, error) {
-			return processharness.Sample{PID: pid, RSSBytes: 100, NonStdioFDCount: 33, TCPListenerCount: 2}, nil
+			return processharness.Sample{PID: pid, RSSBytes: 105, NonStdioFDCount: 33, TCPListenerCount: 2}, nil
 		},
 	)
 
 	require.NoError(t, err)
+	require.Equal(t, uint64(500), settledBaseline.PeakRSSBytes)
+	require.Equal(t, []uint64{101, 102, 103, 104, 105}, windowRSSBytes(settledBaseline))
 	evaluation, err := EvaluateStressResource(StressProcessWindows{Process: identity, Baseline: settledBaseline, End: end})
 	require.NoError(t, err)
 	require.Equal(t, uint64(500), evaluation.Baseline.RSSBytes)
 	require.Equal(t, uint64(67108864), evaluation.RSSDeltaBytes)
+}
+
+func windowRSSBytes(window processharness.Window) []uint64 {
+	rss := make([]uint64, len(window.Samples))
+	for index, sample := range window.Samples {
+		rss[index] = sample.RSSBytes
+	}
+	return rss
 }
 
 func windowFDCounts(window processharness.Window) []int {
