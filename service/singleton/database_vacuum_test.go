@@ -181,7 +181,7 @@ func TestVacuumOnRestartFailureAndDiskFull(t *testing.T) {
 	require.Contains(t, job.Error, "injected VACUUM failure")
 
 	execVacuum = originalExec
-	diskFreeFunc = func(string) int64 { return 1 }
+	diskFreeFunc = func(string) (int64, error) { return 1, nil }
 	require.NoError(t, writeVacuumMarker(vacuumMarkerPath(path, vacuumPendingFile), pending))
 	RunPendingVacuum()
 	job = currentHistoryJob()

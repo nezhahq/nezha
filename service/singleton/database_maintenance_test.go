@@ -2,6 +2,8 @@ package singleton
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -29,7 +31,7 @@ func newHistoryCleanupTestDB(t *testing.T) {
 
 	DB, TSDBShared, BackupShared = db, nil, nil
 	historyCleanupPause = 0
-	diskFreeFunc = func(string) int64 { return 0 }
+	diskFreeFunc = func(string) (int64, error) { return 0, errors.New("unknown") }
 	setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupIdle})
 	t.Cleanup(func() {
 		// A job still running would use the closed database.
@@ -169,7 +171,7 @@ func TestHistoryCleanupLongRetentionKeepsSummariesOfThatAge(t *testing.T) {
 func TestHistoryCleanupSkipsVacuumWithoutDiskSpace(t *testing.T) {
 	newHistoryCleanupTestDB(t)
 	f := seedHistory(t, time.Now(), 0)
-	diskFreeFunc = func(string) int64 { return 1 }
+	diskFreeFunc = func(string) (int64, error) { return 1, nil }
 
 	_, err := StartHistoryCleanup(7, model.HistoryVacuumModeOnline)
 	require.NoError(t, err)
@@ -322,4 +324,45 @@ func TestBackupOptionsShareDatabaseLock(t *testing.T) {
 	require.ErrorIs(t, err, ErrDatabaseBusy)
 	require.ErrorIs(t, PerformMaintenance(), ErrDatabaseBusy)
 	opts.DatabaseLock.Unlock()
+}
+
+// A full disk is a measured 0 and refuses VACUUM; only a free space that
+// cannot be read is left unchecked.
+func TestVacuumHasSpaceTellsFullFromUnknown(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	st, err := readDBFileStats(context.Background())
+	require.NoError(t, err)
+
+	diskFreeFunc = func(string) (int64, error) { return 0, nil }
+	require.False(t, vacuumHasSpace(st), "full data and temporary file systems")
+
+	tempDir := os.TempDir()
+	diskFreeFunc = func(dir string) (int64, error) {
+		if dir == tempDir {
+			return 0, nil
+		}
+		return 1 << 40, nil
+	}
+	require.False(t, vacuumHasSpace(st), "full temporary file system")
+
+	diskFreeFunc = func(string) (int64, error) { return 0, errors.New("unknown") }
+	require.True(t, vacuumHasSpace(st), "unknown free space is not checked")
+
+	diskFreeFunc = func(string) (int64, error) { return 1 << 40, nil }
+	require.True(t, vacuumHasSpace(st))
+}
+
+// A cleanup asked to compact on a full disk deletes the rows but skips the
+// VACUUM instead of filling the disk.
+func TestHistoryCleanupSkipsVacuumOnFullDisk(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	f := seedHistory(t, time.Now(), 0)
+	diskFreeFunc = func(string) (int64, error) { return 0, nil }
+
+	_, err := StartHistoryCleanup(7, model.HistoryVacuumModeOnline)
+	require.NoError(t, err)
+	job := waitHistoryCleanup(t)
+	require.Equal(t, model.HistoryCleanupSucceeded, job.State, job.Error)
+	require.Equal(t, int64(f.deleted), job.DeletedRows)
+	require.Equal(t, model.HistoryVacuumInsufficientDisk, job.VacuumSkipped)
 }

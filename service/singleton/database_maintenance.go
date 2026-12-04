@@ -35,16 +35,11 @@ const (
 // writers take the lock. Tests shorten it.
 var historyCleanupPause = 50 * time.Millisecond
 
-// diskFreeFunc returns the free space of the file system holding dir, or 0
-// when it cannot be determined (callers then do not check). It shares the
-// implementation of the backup size checks; tests replace it.
-var diskFreeFunc = func(dir string) int64 {
-	free, err := backup.DiskFree(dir)
-	if err != nil {
-		return 0
-	}
-	return free
-}
+// diskFreeFunc returns the free space of the file system holding dir. When
+// it fails, the space is unknown and callers do not check it; a full disk
+// is a measured 0, not an unknown. It shares the implementation of the
+// backup size checks; tests replace it.
+var diskFreeFunc = backup.DiskFree
 
 // dbMaintenanceMu is held by the operations that rewrite large parts of the
 // database: the history cleanup, VACUUM (PerformMaintenance) and applying a
@@ -178,11 +173,17 @@ func readDBFileStats(ctx context.Context) (dbFileStats, error) {
 	return s, nil
 }
 
-func (s dbFileStats) diskFree() int64 {
+// diskFree returns the free space next to the database and whether it is
+// known.
+func (s dbFileStats) diskFree() (int64, bool) {
 	if s.path == "" {
-		return 0
+		return 0, false
 	}
-	return diskFreeFunc(filepath.Dir(s.path))
+	free, err := diskFreeFunc(filepath.Dir(s.path))
+	if err != nil {
+		return 0, false
+	}
+	return free, true
 }
 
 func formatJobTime(t time.Time) string {
@@ -200,10 +201,11 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 	if err != nil {
 		return nil, err
 	}
+	diskFree, _ := st.diskFree()
 	u := &model.DatabaseUsage{
 		DBSize:           st.size(),
 		FreePagesSize:    st.freeSize(),
-		DiskFree:         st.diskFree(),
+		DiskFree:         diskFree,
 		RestartAvailable: restartAvailable(st.path),
 		Job:              currentHistoryJob(),
 	}
@@ -430,13 +432,13 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 
 // vacuumHasSpace reports whether VACUUM can run: it writes the compacted copy
 // (the used pages) to SQLite's temporary directory, and the rollback journal
-// next to the database can grow to the size of the database. An unknown free
-// space (0) is not checked.
+// next to the database can grow to the size of the database. A free space
+// that cannot be determined is not checked; a full disk (0 free) fails.
 func vacuumHasSpace(st dbFileStats) bool {
-	if free := st.diskFree(); free > 0 && free < st.size()+st.usedSize() {
+	if free, ok := st.diskFree(); ok && free < st.size()+st.usedSize() {
 		return false
 	}
-	if free := diskFreeFunc(os.TempDir()); free > 0 && free < st.usedSize() {
+	if free, err := diskFreeFunc(os.TempDir()); err == nil && free < st.usedSize() {
 		return false
 	}
 	return true
