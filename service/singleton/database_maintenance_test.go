@@ -449,7 +449,10 @@ func TestDatabaseUsageBoundsAndCachesTheRowCount(t *testing.T) {
 	// A finished job drops the cache; a count that times out is
 	// approximated from the ids and marked.
 	original := historyCountTimeout
-	historyCountTimeout = time.Nanosecond
+	// A deadline already in the past: context.WithTimeout cancels at once
+	// on every platform. A tiny positive one (1ns) can still be in the
+	// future on a coarse clock (Windows), and the count then wins the race.
+	historyCountTimeout = -time.Second
 	t.Cleanup(func() { historyCountTimeout = original })
 	setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupSucceeded})
 	var span int64
