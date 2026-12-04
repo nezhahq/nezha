@@ -334,3 +334,56 @@ func TestLoadMonthlyStatusFromTSDB_NoDoubleCountToday(t *testing.T) {
 
 	assert.Equal(t, totalAfterMonthly+ss.serviceStatusToday[serviceID].Up, totalAfterToday)
 }
+
+func TestPingServiceHistoryRecordsUpDownCounts(t *testing.T) {
+	ss := newServiceMonitorSecurityHarness(t,
+		&model.Server{Common: model.Common{ID: 1, UserID: 1}, Name: "reporter"},
+	)
+	Conf.AvgPingCount = 3
+
+	tcpSvc := &model.Service{
+		Common:      model.Common{ID: 10, UserID: 1},
+		Name:        "tcp-ping-updown",
+		Type:        model.TaskTypeTCPPing,
+		Target:      "example.com:443",
+		Duration:    3600,
+		Cover:       model.ServiceCoverIgnoreAll,
+		SkipServers: map[uint64]bool{1: true},
+	}
+	icmpSvc := &model.Service{
+		Common:      model.Common{ID: 11, UserID: 1},
+		Name:        "icmp-ping-updown",
+		Type:        model.TaskTypeICMPPing,
+		Target:      "example.com",
+		Duration:    3600,
+		Cover:       model.ServiceCoverIgnoreAll,
+		SkipServers: map[uint64]bool{1: true},
+	}
+	addServiceMonitorSecurityService(t, ss, tcpSvc)
+	addServiceMonitorSecurityService(t, ss, icmpSvc)
+
+	// TCP batch 1: 2 up, 1 down; batch 2: 0 up, 3 down.
+	for _, ok := range []bool{true, false, true, false, false, false} {
+		ss.Dispatch(serviceMonitorResult(1, tcpSvc.ID, model.TaskTypeTCPPing, ok))
+	}
+	// ICMP batch 1: 3 up, 0 down.
+	for range 3 {
+		ss.Dispatch(serviceMonitorResult(1, icmpSvc.ID, model.TaskTypeICMPPing, true))
+	}
+	ss.Close()
+
+	var tcpRows []model.ServiceHistory
+	require.NoError(t, DB.Where("service_id = ? AND server_id = ?", tcpSvc.ID, 1).Order("id").Find(&tcpRows).Error)
+	require.Len(t, tcpRows, 2)
+	assert.Equal(t, uint64(2), tcpRows[0].Up)
+	assert.Equal(t, uint64(1), tcpRows[0].Down)
+	assert.InDelta(t, 12.0, tcpRows[0].AvgDelay, 1e-6)
+	assert.Equal(t, uint64(0), tcpRows[1].Up)
+	assert.Equal(t, uint64(3), tcpRows[1].Down)
+
+	var icmpRows []model.ServiceHistory
+	require.NoError(t, DB.Where("service_id = ? AND server_id = ?", icmpSvc.ID, 1).Order("id").Find(&icmpRows).Error)
+	require.Len(t, icmpRows, 1)
+	assert.Equal(t, uint64(3), icmpRows[0].Up)
+	assert.Equal(t, uint64(0), icmpRows[0].Down)
+}

@@ -898,6 +898,8 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 					AvgDelay:  ts.ping,
 					Data:      mh.Data,
 					ServerID:  r.Reporter,
+					Up:        uint64(ts.successCount),
+					Down:      uint64(ts.count - ts.successCount),
 				})
 			}
 			ts.count = 0
