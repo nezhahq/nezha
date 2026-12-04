@@ -316,3 +316,12 @@ msgstr ""
 #: cmd/dashboard/controller/database.go:102
 msgid "vacuum mode must be online or restart"
 msgstr "chế độ nén phải là online hoặc restart"
+
+#: cmd/dashboard/controller/database.go:121
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr "số ngày lưu giữ dọn dẹp tự động phải là 0 hoặc từ %d đến %d"
+
+#: cmd/dashboard/controller/database.go:129
+msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
+msgstr "không đủ dung lượng đĩa trống để nén cơ sở dữ liệu khi khởi động lại; chưa xóa dữ liệu nào"

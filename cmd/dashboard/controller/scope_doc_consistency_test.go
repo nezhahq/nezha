@@ -111,6 +111,7 @@ func canonicalRoutes() []scopedRoute {
 		{"GET", "/api/v1/database/usage", "nezha:admin:*"},
 		{"POST", "/api/v1/database/history-cleanup", "nezha:admin:*"},
 		{"POST", "/api/v1/database/compact", "nezha:admin:*"},
+		{"PUT", "/api/v1/database/history-retention", "nezha:admin:*"},
 	}
 }
 

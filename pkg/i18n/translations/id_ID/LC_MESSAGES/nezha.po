@@ -316,3 +316,12 @@ msgstr ""
 #: cmd/dashboard/controller/database.go:102
 msgid "vacuum mode must be online or restart"
 msgstr "mode kompresi harus online atau restart"
+
+#: cmd/dashboard/controller/database.go:121
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr "hari retensi pembersihan otomatis harus 0 atau antara %d dan %d"
+
+#: cmd/dashboard/controller/database.go:129
+msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
+msgstr "ruang disk kosong tidak cukup untuk memadatkan basis data saat memulai ulang; tidak ada yang dihapus"

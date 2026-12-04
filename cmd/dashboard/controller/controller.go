@@ -221,6 +221,7 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	auth.GET("/database/usage", restScopeMiddleware(model.ScopeAdminAll), adminHandler(getDatabaseUsage))
 	auth.POST("/database/history-cleanup", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startHistoryCleanup))
 	auth.POST("/database/compact", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startDatabaseCompaction))
+	auth.PUT("/database/history-retention", restScopeMiddleware(model.ScopeAdminAll), adminHandler(setHistoryRetention))
 	registerFrontendRoutes(auth)
 	registerBackupRoutes(auth, patForbidden)
 

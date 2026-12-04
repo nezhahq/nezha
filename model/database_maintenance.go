@@ -3,11 +3,27 @@ package model
 // Retention bounds accepted by the service history cleanup, in days.
 const (
 	HistoryCleanupMinRetentionDays = 1
+	// AutoHistoryRetentionMinDays is the lowest retention accepted when
+	// automatic daily cleanup is enabled, so 7-day charts stay complete.
+	AutoHistoryRetentionMinDays    = 7
 	HistoryCleanupMaxRetentionDays = 3650
 	// HistorySummaryMinRetentionDays is how long the 15-minute summaries
 	// (server_id = 0) are kept whatever retention is chosen: the 30-day
 	// availability bars are rebuilt from them at startup.
 	HistorySummaryMinRetentionDays = 30
+)
+
+// ValidAutoHistoryRetentionDays reports whether days is accepted for automatic
+// daily service history cleanup: 0 disables it; otherwise it must be between
+// AutoHistoryRetentionMinDays and HistoryCleanupMaxRetentionDays.
+func ValidAutoHistoryRetentionDays(days int) bool {
+	return days == 0 || (days >= AutoHistoryRetentionMinDays && days <= HistoryCleanupMaxRetentionDays)
+}
+
+// Who started a service history cleanup or compaction job.
+const (
+	HistoryCleanupTriggerManual = "manual"
+	HistoryCleanupTriggerAuto   = "auto"
 )
 
 // States of a service history cleanup job.
@@ -41,6 +57,10 @@ const (
 	// HistoryVacuumReasonRestartUnavailable: online compaction is expected to
 	// be long, but the dashboard cannot restart itself.
 	HistoryVacuumReasonRestartUnavailable = "restart_unavailable"
+	// HistoryVacuumReasonIncremental: the database is already in incremental
+	// auto_vacuum mode, so online reclamation frees pages in short batches
+	// without locking the dashboard or requiring a restart.
+	HistoryVacuumReasonIncremental = "incremental"
 )
 
 // Reasons for a cleanup job not to compact the database.
@@ -80,8 +100,16 @@ type DatabaseUsage struct {
 	VacuumRecommended bool `json:"vacuum_recommended,omitempty"`
 	// CompactAvailable is always true: it tells clients that this dashboard
 	// has POST /database/compact. Dashboards without it omit the field.
-	CompactAvailable bool  `json:"compact_available,omitempty"`
-	HistoryRows      int64 `json:"history_rows"`
+	CompactAvailable bool `json:"compact_available,omitempty"`
+	// IncrementalVacuum is true when SQLite auto_vacuum is INCREMENTAL, so
+	// online reclamation runs in short non-blocking batches instead of a full
+	// VACUUM. Omitted when false.
+	IncrementalVacuum bool `json:"incremental_vacuum,omitempty"`
+	// AutoRetentionDays is the configured daily automatic service history
+	// cleanup retention in days (0 means disabled). Always serialized so
+	// clients can distinguish dashboards that support this setting.
+	AutoRetentionDays int   `json:"auto_retention_days"`
+	HistoryRows       int64 `json:"history_rows"`
 	// HistoryRowsApproximate is true when counting the rows timed out and
 	// HistoryRows was approximated from the ids.
 	HistoryRowsApproximate bool   `json:"history_rows_approximate,omitempty"`
@@ -94,16 +122,21 @@ type DatabaseUsage struct {
 type HistoryCleanupEstimate struct {
 	RetentionDays int   `json:"retention_days"`
 	DeletableRows int64 `json:"deletable_rows"`
-	// EstimatedFreeSize is the expected shrink of the file after cleanup and VACUUM.
+	// EstimatedFreeSize is the expected shrink of the file after cleanup and compaction.
 	EstimatedFreeSize int64 `json:"estimated_free_size"`
-	// VacuumRequiredSize is the free disk space VACUUM needs after the cleanup.
+	// VacuumRequiredSize is the free disk space an online VACUUM needs after
+	// the cleanup, or 0 when the database is already in incremental mode and
+	// online reclamation works in place. A compaction while restarting is
+	// always a full VACUUM and needs db_size + size_after whatever the mode.
 	VacuumRequiredSize int64 `json:"vacuum_required_size"`
 	// Approximate is true when the row count timed out and was approximated.
 	Approximate bool `json:"approximate"`
-	// SizeAfter is the expected database size after cleanup and VACUUM.
+	// SizeAfter is the expected database size after cleanup and compaction.
 	SizeAfter int64 `json:"size_after"`
 	// OnlineVacuumSeconds is the expected duration of an online VACUUM, in
-	// which the dashboard does not answer (at least 1).
+	// which the dashboard does not answer (at least 1 for a full VACUUM; 0 for
+	// an incremental database, which reclaims pages in short batches without
+	// stalling requests).
 	OnlineVacuumSeconds int `json:"online_vacuum_seconds"`
 	// RestartDowntimeSeconds is the expected time the dashboard is down when
 	// compacting while restarting.
@@ -116,6 +149,9 @@ type HistoryCleanupEstimate struct {
 // dashboard started.
 type HistoryCleanupJob struct {
 	State string `json:"state"`
+	// Trigger tells whether the job was started manually ("manual") or by the
+	// daily automatic cleanup ("auto"). Empty on idle jobs or older dashboards.
+	Trigger string `json:"trigger,omitempty"`
 	// CompactOnly marks a compaction started by POST /database/compact,
 	// which deletes nothing. Omitted for a history cleanup.
 	CompactOnly   bool `json:"compact_only,omitempty"`
@@ -143,6 +179,17 @@ type HistoryCleanupRequest struct {
 // restart; nothing is deleted.
 type DatabaseCompactRequest struct {
 	VacuumMode string `json:"vacuum_mode"`
+}
+
+// HistoryRetentionRequest configures automatic daily service history cleanup.
+// RetentionDays is 0 to disable, or between 7 and 3650 to enable.
+type HistoryRetentionRequest struct {
+	RetentionDays *int `json:"retention_days" binding:"required"`
+}
+
+// HistoryRetentionResponse returns the persisted automatic cleanup retention.
+type HistoryRetentionResponse struct {
+	RetentionDays int `json:"retention_days"`
 }
 
 // VacuumModeOrDefault returns the requested mode, or the one the older

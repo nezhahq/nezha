@@ -330,3 +330,12 @@ msgstr "id do usuário não especificado"
 #: cmd/dashboard/controller/database.go:102
 msgid "vacuum mode must be online or restart"
 msgstr "o modo de compactação deve ser online ou restart"
+
+#: cmd/dashboard/controller/database.go:121
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr "os dias de retenção da limpeza automática devem ser 0 ou entre %d e %d"
+
+#: cmd/dashboard/controller/database.go:129
+msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
+msgstr "não há espaço livre em disco suficiente para compactar o banco de dados ao reiniciar; nada foi excluído"

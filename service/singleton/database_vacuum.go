@@ -78,9 +78,19 @@ func vacuumMarkerPath(dbPath, suffix string) string {
 }
 
 // recommendVacuum fills the expected durations and the recommended mode of e.
-func recommendVacuum(e *model.HistoryCleanupEstimate, restartAvailable bool) {
-	e.OnlineVacuumSeconds = onlineVacuumSeconds(e.SizeAfter)
-	e.RestartDowntimeSeconds = e.OnlineVacuumSeconds + restartStartupAllowanceSeconds
+// When incremental is true, online compaction runs incremental_vacuum in short
+// non-blocking batches, so OnlineVacuumSeconds is 0 and online mode is always
+// recommended; RestartDowntimeSeconds still estimates a full VACUUM on restart.
+func recommendVacuum(e *model.HistoryCleanupEstimate, restartAvailable, incremental bool) {
+	fullSeconds := onlineVacuumSeconds(e.SizeAfter)
+	e.RestartDowntimeSeconds = fullSeconds + restartStartupAllowanceSeconds
+	if incremental {
+		e.OnlineVacuumSeconds = 0
+		e.RecommendedVacuumMode = model.HistoryVacuumModeOnline
+		e.RecommendationReason = model.HistoryVacuumReasonIncremental
+		return
+	}
+	e.OnlineVacuumSeconds = fullSeconds
 	switch {
 	case e.OnlineVacuumSeconds <= vacuumRestartThresholdSeconds:
 		e.RecommendedVacuumMode, e.RecommendationReason = model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort
