@@ -258,8 +258,12 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 // seconds, during which the read holds off the writers.
 const historyCountTTL = 30 * time.Second
 
-// historyCountTimeout bounds the exact row count. Tests shorten it.
-var historyCountTimeout = historyEstimateTimeout
+// historyCountTimeout bounds the exact row count, historySpanTimeout the
+// id seeks that approximate it. Tests shorten them.
+var (
+	historyCountTimeout = historyEstimateTimeout
+	historySpanTimeout  = historyEstimateTimeout
+)
 
 var (
 	historyCountMu sync.Mutex
@@ -276,6 +280,14 @@ func forgetHistoryCount() {
 	historyCount.at = time.Time{}
 	historyCountMu.Unlock()
 }
+
+// The id bounds are separate scalar subqueries: SQLite answers a lone
+// MIN(id) or MAX(id) with one rowid seek, but MIN and MAX in the same SELECT
+// (or an expression over them) scan the whole table.
+const (
+	historyIDSpanQuery   = "SELECT (SELECT MAX(id) FROM service_histories) - (SELECT MIN(id) FROM service_histories) + 1"
+	historyIDBoundsQuery = "SELECT (SELECT MIN(id) FROM service_histories), (SELECT MAX(id) FROM service_histories)"
+)
 
 // countHistoryRows counts the service history rows within
 // historyEstimateTimeout and otherwise approximates the count from the ids
@@ -298,7 +310,10 @@ func countHistoryRows(ctx context.Context) (int64, bool, error) {
 		}
 		log.Printf("NEZHA>> service history usage: exact count failed, approximating: %v", err)
 		var span sql.NullInt64
-		if err := DB.WithContext(ctx).Raw("SELECT MAX(id) - MIN(id) + 1 FROM service_histories").Row().Scan(&span); err != nil {
+		spanCtx, cancel := context.WithTimeout(ctx, historySpanTimeout)
+		err := DB.WithContext(spanCtx).Raw(historyIDSpanQuery).Row().Scan(&span)
+		cancel()
+		if err != nil {
 			return 0, false, err
 		}
 		rows, approximate = span.Int64, true
@@ -464,7 +479,7 @@ func deleteHistoryWindows(ctx context.Context, steps []historyCleanupStep, progr
 	query := fmt.Sprintf(historyWindowDelete, cond)
 	db := DB.WithContext(ctx)
 	var lo, last sql.NullInt64
-	if err := db.Raw("SELECT MIN(id), MAX(id) FROM service_histories").Row().Scan(&lo, &last); err != nil {
+	if err := db.Raw(historyIDBoundsQuery).Row().Scan(&lo, &last); err != nil {
 		return err
 	}
 	for lo.Valid && lo.Int64 <= last.Int64 {

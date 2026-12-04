@@ -453,7 +453,7 @@ func TestDatabaseUsageBoundsAndCachesTheRowCount(t *testing.T) {
 	t.Cleanup(func() { historyCountTimeout = original })
 	setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupSucceeded})
 	var span int64
-	require.NoError(t, DB.Raw("SELECT MAX(id) - MIN(id) + 1 FROM service_histories").Row().Scan(&span))
+	require.NoError(t, DB.Raw(historyIDSpanQuery).Row().Scan(&span))
 	usage, err = GetDatabaseUsage(context.Background(), 0)
 	require.NoError(t, err)
 	require.Equal(t, span, usage.HistoryRows)
@@ -467,12 +467,10 @@ func TestDatabaseUsageBoundsAndCachesTheRowCount(t *testing.T) {
 	require.False(t, usage.HistoryRowsApproximate)
 }
 
-// Each delete reads one id window through the rowid, not the rows the
-// condition skips: the plan is a rowid range search with every index layout.
-func TestHistoryWindowDeleteSeeksTheRowid(t *testing.T) {
-	newHistoryCleanupTestDB(t)
-	cond, args := historyCleanupCondition(historyCleanupSteps(time.Now(), 7))
-	rows, err := DB.Raw("EXPLAIN QUERY PLAN "+fmt.Sprintf(historyWindowDelete, cond), append([]any{1, 1 + historyCleanupBatchSize}, args...)...).Rows()
+// queryPlan returns the EXPLAIN QUERY PLAN details of query.
+func queryPlan(t *testing.T, query string, args ...any) string {
+	t.Helper()
+	rows, err := DB.Raw("EXPLAIN QUERY PLAN "+query, args...).Rows()
 	require.NoError(t, err)
 	defer rows.Close()
 	var plan []string
@@ -483,7 +481,25 @@ func TestHistoryWindowDeleteSeeksTheRowid(t *testing.T) {
 		plan = append(plan, detail)
 	}
 	require.NoError(t, rows.Err())
-	require.Contains(t, strings.Join(plan, "\n"), "SEARCH service_histories USING INTEGER PRIMARY KEY (rowid>")
+	return strings.Join(plan, "\n")
+}
+
+// Each delete reads one id window through the rowid, not the rows the
+// condition skips: the plan is a rowid range search with every index layout.
+// The id bounds of the walk and of the approximate count are rowid seeks
+// too; none of these queries scans the table.
+func TestHistoryQueriesSeekTheRowid(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	cond, args := historyCleanupCondition(historyCleanupSteps(time.Now(), 7))
+	plan := queryPlan(t, fmt.Sprintf(historyWindowDelete, cond), append([]any{1, 1 + historyCleanupBatchSize}, args...)...)
+	require.Contains(t, plan, "SEARCH service_histories USING INTEGER PRIMARY KEY (rowid>")
+	for _, q := range []string{historyIDSpanQuery, historyIDBoundsQuery} {
+		plan := queryPlan(t, q)
+		require.Contains(t, plan, "SEARCH service_histories", q)
+		require.NotContains(t, plan, "SCAN service_histories", q)
+	}
+	// The combined form scans: the queries must stay split.
+	require.Contains(t, queryPlan(t, "SELECT MIN(id), MAX(id) FROM service_histories"), "SCAN service_histories")
 }
 
 // The windows jump over ids no row has and still reach every row.
