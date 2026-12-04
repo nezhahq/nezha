@@ -66,6 +66,7 @@ var databaseUserErrors = []error{
 	singleton.ErrInvalidRetentionDays,
 	singleton.ErrServiceHistoryUnavailable,
 	singleton.ErrInvalidVacuumMode,
+	singleton.ErrInvalidCompactMode,
 	singleton.ErrRestartUnavailable,
 	singleton.ErrDatabaseBusy,
 }
@@ -117,6 +118,8 @@ func localizeDatabaseError(err error) error {
 		return l.ErrorT("service history is not stored in the SQLite database")
 	case errors.Is(err, singleton.ErrInvalidVacuumMode):
 		return l.ErrorT("vacuum mode must be none, online or restart")
+	case errors.Is(err, singleton.ErrInvalidCompactMode):
+		return l.ErrorT("vacuum mode must be online or restart")
 	case errors.Is(err, singleton.ErrRestartUnavailable):
 		return l.ErrorT("the dashboard cannot restart itself, so it cannot compact the database while restarting")
 	case errors.Is(err, singleton.ErrDatabaseBusy):

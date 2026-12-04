@@ -325,3 +325,7 @@ msgstr "Unten"
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr "benutzer-id nicht angegeben"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "Komprimierungsmodus muss online oder restart sein"

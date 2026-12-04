@@ -311,3 +311,7 @@ msgstr ""
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr ""
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "режим стиснення має бути online або restart"

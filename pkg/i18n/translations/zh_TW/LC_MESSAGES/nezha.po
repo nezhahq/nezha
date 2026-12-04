@@ -691,3 +691,7 @@ msgstr "使用者 ID 未指定"
 
 #~ msgid "timeout: agent connection not established"
 #~ msgstr "超時：agent 連線未建立"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "壓縮方式必須是 online 或 restart"

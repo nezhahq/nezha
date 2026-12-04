@@ -102,7 +102,7 @@ func TestDatabaseCompactionValidatesRequest(t *testing.T) {
 	seedCompactTestDB(t)
 	for _, mode := range []string{"", model.HistoryVacuumModeNone, "later"} {
 		_, err := StartDatabaseCompaction(mode)
-		require.ErrorIs(t, err, ErrInvalidVacuumMode, mode)
+		require.ErrorIs(t, err, ErrInvalidCompactMode, mode)
 	}
 
 	withRestart(t, false)

@@ -20,6 +20,7 @@ var (
 	ErrServiceHistoryUnavailable = errors.New("service history is not stored in the SQLite database")
 	ErrInvalidRetentionDays      = errors.New("invalid retention days")
 	ErrInvalidVacuumMode         = errors.New("invalid vacuum mode")
+	ErrInvalidCompactMode        = errors.New("vacuum mode must be online or restart")
 	ErrRestartUnavailable        = errors.New("the dashboard cannot restart itself")
 )
 
@@ -608,7 +609,7 @@ func historyJobError(deletedRows int64, step string) string {
 // the cleanup, and works whether or not service history is kept in SQLite.
 func StartDatabaseCompaction(vacuumMode string) (model.HistoryCleanupJob, error) {
 	if vacuumMode != model.HistoryVacuumModeOnline && vacuumMode != model.HistoryVacuumModeRestart {
-		return model.HistoryCleanupJob{}, ErrInvalidVacuumMode
+		return model.HistoryCleanupJob{}, ErrInvalidCompactMode
 	}
 	if DB == nil {
 		return model.HistoryCleanupJob{}, errors.New("the database is not open")

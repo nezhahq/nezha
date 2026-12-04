@@ -328,3 +328,7 @@ msgstr "Fallo"
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr "id de usuario no especificado"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "el modo de compactación debe ser online o restart"

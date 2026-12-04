@@ -324,3 +324,7 @@ msgstr "Недоступен"
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr "id пользователя не указан"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "режим сжатия должен быть online или restart"

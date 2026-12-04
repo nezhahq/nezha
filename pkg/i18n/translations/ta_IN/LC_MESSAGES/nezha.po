@@ -320,3 +320,7 @@ msgstr "கீழே"
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr "பயனர் ஐடி குறிப்பிடப்படவில்லை"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "சுருக்க முறை online அல்லது restart ஆக இருக்க வேண்டும்"
