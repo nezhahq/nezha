@@ -24,9 +24,10 @@ var (
 )
 
 const (
-	// A batch of this size holds SQLite's write lock for some ten
-	// milliseconds on a million-row table, short enough for the report
-	// writers waiting behind it (busy_timeout is 5 s).
+	// A delete looks at the rows of this many consecutive ids. It holds
+	// SQLite's write lock for some ten milliseconds whatever the table size,
+	// short enough for the report writers waiting behind it (busy_timeout
+	// is 5 s).
 	historyCleanupBatchSize = 5000
 	historyEstimateTimeout  = 3 * time.Second
 )
@@ -447,6 +448,49 @@ func StartHistoryCleanup(retentionDays int, vacuumMode string) (model.HistoryCle
 	return job, nil
 }
 
+// historyWindowDelete deletes the rows of an id window that match the
+// cleanup condition. The id range is a seek on the rowid, so the delete reads
+// at most historyCleanupBatchSize rows however many rows the condition skips
+// (the summaries kept longer, every row in the search for orphans) and
+// however the indexes look.
+const historyWindowDelete = "DELETE FROM service_histories WHERE id >= ? AND id < ? AND (%s)"
+
+// deleteHistoryWindows runs the steps in one pass over the ids, from the
+// lowest to the highest id at the start (later rows are newer than any
+// cutoff), one short write transaction per window, with a pause in between
+// for the other writers. progress receives the rows each window deleted.
+func deleteHistoryWindows(ctx context.Context, steps []historyCleanupStep, progress func(int64)) error {
+	cond, condArgs := historyCleanupCondition(steps)
+	query := fmt.Sprintf(historyWindowDelete, cond)
+	db := DB.WithContext(ctx)
+	var lo, last sql.NullInt64
+	if err := db.Raw("SELECT MIN(id), MAX(id) FROM service_histories").Row().Scan(&lo, &last); err != nil {
+		return err
+	}
+	for lo.Valid && lo.Int64 <= last.Int64 {
+		hi := lo.Int64 + historyCleanupBatchSize
+		res := db.Exec(query, append([]any{lo.Int64, hi}, condArgs...)...)
+		if res.Error != nil {
+			return res.Error
+		}
+		pause := historyCleanupPause
+		if res.RowsAffected > 0 {
+			progress(res.RowsAffected)
+		} else {
+			// Nothing was written; let the writers in, but do not
+			// wait as long.
+			pause /= 10
+		}
+		// Skip the ids no row has (deleted earlier, or a jump in the
+		// sequence) without stepping through them.
+		if err := db.Raw("SELECT MIN(id) FROM service_histories WHERE id >= ?", hi).Row().Scan(&lo); err != nil {
+			return err
+		}
+		time.Sleep(pause)
+	}
+	return nil
+}
+
 // runHistoryCleanup runs the job and reports whether it keeps
 // dbMaintenanceMu: a job that restarts the dashboard holds it until exit.
 func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
@@ -463,22 +507,12 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 		fail(err)
 		return false
 	}
-	for _, step := range historyCleanupSteps(time.Now(), job.RetentionDays) {
-		query := "DELETE FROM service_histories WHERE id IN (SELECT id FROM service_histories WHERE " + step.cond + " LIMIT ?)"
-		args := append(step.args, historyCleanupBatchSize)
-		for {
-			res := DB.Exec(query, args...)
-			if res.Error != nil {
-				fail(res.Error)
-				return false
-			}
-			if res.RowsAffected == 0 {
-				break
-			}
-			job.DeletedRows += res.RowsAffected
-			setHistoryJob(job)
-			time.Sleep(historyCleanupPause)
-		}
+	if err := deleteHistoryWindows(ctx, historyCleanupSteps(time.Now(), job.RetentionDays), func(n int64) {
+		job.DeletedRows += n
+		setHistoryJob(job)
+	}); err != nil {
+		fail(err)
+		return false
 	}
 
 	if job.VacuumMode == model.HistoryVacuumModeRestart {

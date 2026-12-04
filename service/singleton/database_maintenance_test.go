@@ -3,8 +3,10 @@ package singleton
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -463,4 +465,40 @@ func TestDatabaseUsageBoundsAndCachesTheRowCount(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, total-1, usage.HistoryRows)
 	require.False(t, usage.HistoryRowsApproximate)
+}
+
+// Each delete reads one id window through the rowid, not the rows the
+// condition skips: the plan is a rowid range search with every index layout.
+func TestHistoryWindowDeleteSeeksTheRowid(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	cond, args := historyCleanupCondition(historyCleanupSteps(time.Now(), 7))
+	rows, err := DB.Raw("EXPLAIN QUERY PLAN "+fmt.Sprintf(historyWindowDelete, cond), append([]any{1, 1 + historyCleanupBatchSize}, args...)...).Rows()
+	require.NoError(t, err)
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notUsed, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	require.Contains(t, strings.Join(plan, "\n"), "SEARCH service_histories USING INTEGER PRIMARY KEY (rowid>")
+}
+
+// The windows jump over ids no row has and still reach every row.
+func TestHistoryCleanupSkipsIDGaps(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	f := seedHistory(t, time.Now(), 10)
+	old := model.ServiceHistory{ID: 1 << 40, ServiceID: 999, ServerID: 1, CreatedAt: time.Now()}
+	require.NoError(t, DB.Create(&old).Error)
+
+	_, err := StartHistoryCleanup(7, model.HistoryVacuumModeNone)
+	require.NoError(t, err)
+	job := waitHistoryCleanup(t)
+	require.Equal(t, model.HistoryCleanupSucceeded, job.State, job.Error)
+	require.Equal(t, int64(f.deleted+1), job.DeletedRows)
+	var left int64
+	require.NoError(t, DB.Model(&model.ServiceHistory{}).Count(&left).Error)
+	require.Equal(t, int64(f.kept), left)
 }
