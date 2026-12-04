@@ -3,12 +3,17 @@
 package scenario
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"time"
 
 	"github.com/nezhahq/nezha/integration/agentcompat/internal/contract"
 	processharness "github.com/nezhahq/nezha/integration/agentcompat/internal/process"
 )
+
+const stressResourceSettleMaxExtraSamples = contract.ResourceSampleCount - 1
 
 var (
 	ErrStressProcessWindow = errors.New("stress process window is invalid")
@@ -105,4 +110,81 @@ func stressRSSLimit(process StressProcessIdentity, budget contract.ResourceBudge
 	default:
 		return 0, fmt.Errorf("process kind=%q: %w", process.Kind, ErrStressIdentity)
 	}
+}
+
+func sampleSettledStressWindow(ctx context.Context, spec processharness.WindowSpec) (processharness.Window, error) {
+	return captureSettledStressWindow(ctx, spec, stressResourceSettleMaxExtraSamples, processharness.SampleWindow, sampleStressProcessOnce)
+}
+
+func sampleStressProcessOnce(pid int, captureFDObservations bool) (processharness.Sample, error) {
+	if captureFDObservations {
+		return processharness.SampleProcessWithFDObservations(pid)
+	}
+	return processharness.SampleProcess(pid)
+}
+
+// captureSettledStressWindow takes the standard 5-sample window and, if the
+// final sample spikes above an earlier sample in the window (for example a
+// brief SQLite rollback-journal FD opened by periodic background writes),
+// slides the window forward by up to maxExtra intervals to verify whether the
+// extra FD closes. Persistent leaks and sustained growth stay elevated through
+// every confirmation sample and still fail EvaluateStressResource.
+func captureSettledStressWindow(
+	ctx context.Context,
+	spec processharness.WindowSpec,
+	maxExtra int,
+	sampleWindow func(context.Context, processharness.WindowSpec) (processharness.Window, error),
+	sampleOne func(int, bool) (processharness.Sample, error),
+) (processharness.Window, error) {
+	window, err := sampleWindow(ctx, spec)
+	if err != nil {
+		return window, err
+	}
+	if len(window.Samples) != contract.ResourceSampleCount || maxExtra <= 0 {
+		return window, nil
+	}
+	for extra := 0; extra < maxExtra && hasTerminalFDTransient(window); extra++ {
+		if spec.Interval <= 0 {
+			return processharness.Window{}, errors.New("invalid sample window specification")
+		}
+		timer := time.NewTimer(spec.Interval)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return processharness.Window{}, ctx.Err()
+		}
+		sample, err := sampleOne(spec.PID, spec.CaptureFDObservations)
+		if err != nil {
+			if spec.AllowTerminated && os.IsNotExist(err) {
+				return window, nil
+			}
+			return processharness.Window{}, fmt.Errorf("settle sample %d of PID %d: %w", extra+1, spec.PID, err)
+		}
+		if extra == 0 {
+			window.Samples = append([]processharness.Sample(nil), window.Samples...)
+		}
+		copy(window.Samples, window.Samples[1:])
+		window.Samples[len(window.Samples)-1] = sample
+		if spec.ObserveSample != nil {
+			if err := spec.ObserveSample(ctx, sample); err != nil {
+				return window, err
+			}
+		}
+	}
+	return window, nil
+}
+
+func hasTerminalFDTransient(window processharness.Window) bool {
+	if len(window.Samples) < 2 {
+		return false
+	}
+	last := window.Samples[len(window.Samples)-1].NonStdioFDCount
+	minPrior := window.Samples[0].NonStdioFDCount
+	for _, sample := range window.Samples[1 : len(window.Samples)-1] {
+		if sample.NonStdioFDCount < minPrior {
+			minPrior = sample.NonStdioFDCount
+		}
+	}
+	return last > minPrior
 }
