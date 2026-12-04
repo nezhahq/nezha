@@ -111,6 +111,8 @@
 //	POST   /api/v1/online-user/batch-block           nezha:admin:*
 //	PATCH  /api/v1/setting                           nezha:admin:*
 //	POST   /api/v1/maintenance                       nezha:admin:*
+//	GET    /api/v1/database/usage                    nezha:admin:*
+//	POST   /api/v1/database/history-cleanup          nezha:admin:*
 //
 // # Endpoints permanently forbidden to PAT
 //
@@ -143,10 +145,4 @@
 //	POST   /api/v1/backup/restore/apply
 //	DELETE /api/v1/backup/restore/{token}
 //	GET    /api/v1/backup/restore/status
-//
-// Database maintenance deletes service history and can restart the
-// dashboard, so it is likewise refused to PAT and requires an administrator:
-//
-//	GET    /api/v1/database/usage
-//	POST   /api/v1/database/history-cleanup
 package controller
