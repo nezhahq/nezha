@@ -40,6 +40,7 @@ func backupOptions(configPath, dbPath string) backup.Options {
 		DatabasePath:   dbPath,
 		ConfigPath:     configPath,
 		Version:        Version,
+		DatabaseSize:   logicalDatabaseSize,
 		Snapshot:       snapshotDatabase,
 		CronParser:     newCronSpecParser(),
 		Location:       Loc,
@@ -52,6 +53,20 @@ func backupOptions(configPath, dbPath string) backup.Options {
 		// A restore and the history cleanup or VACUUM exclude each other.
 		DatabaseLock: &dbMaintenanceMu,
 	}
+}
+
+// logicalDatabaseSize is the size of the committed database, including the
+// pages a write-ahead log holds: the upper bound of a VACUUM INTO copy.
+func logicalDatabaseSize(ctx context.Context) (int64, error) {
+	var pageSize, pageCount int64
+	db := DB.WithContext(ctx)
+	if err := db.Raw("PRAGMA page_size").Row().Scan(&pageSize); err != nil {
+		return 0, err
+	}
+	if err := db.Raw("PRAGMA page_count").Row().Scan(&pageCount); err != nil {
+		return 0, err
+	}
+	return pageSize * pageCount, nil
 }
 
 // snapshotDatabase writes a consistent copy of the live database to dst.

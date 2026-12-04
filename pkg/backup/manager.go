@@ -83,6 +83,11 @@ type Options struct {
 	// DatabasePath is the live database file. When set, a backup first
 	// checks that the data directory has room for its snapshot and file.
 	DatabasePath string
+	// DatabaseSize returns the logical size of the live database as SQLite
+	// sees it (page_count * page_size), which includes the pages committed
+	// to a write-ahead log but not yet copied into DatabasePath. When it is
+	// nil or fails, the size of DatabasePath plus its -wal file is used.
+	DatabaseSize func(ctx context.Context) (int64, error)
 	ConfigPath   string
 	SettingsPath string
 	Version      string
@@ -764,6 +769,32 @@ func (m *Manager) StartBackup(trigger Trigger, actor Actor) (BackupInfo, error) 
 	return job, nil
 }
 
+// databaseSize bounds the size of a snapshot of the live database. VACUUM
+// INTO copies the committed database, so in WAL mode it also holds the pages
+// still in the -wal file: the main file alone can be much smaller. Without
+// DatabaseSize, the main file plus the whole -wal file is an upper bound.
+func (m *Manager) databaseSize(ctx context.Context) (int64, bool) {
+	if m.opts.DatabaseSize != nil {
+		size, err := m.opts.DatabaseSize(ctx)
+		if err == nil {
+			return size, true
+		}
+		log.Printf("NEZHA>> backup: cannot read the database size, using the file sizes: %v", err)
+	}
+	if m.opts.DatabasePath == "" {
+		return 0, false
+	}
+	st, err := os.Stat(m.opts.DatabasePath)
+	if err != nil {
+		return 0, false
+	}
+	size := st.Size()
+	if wal, err := os.Stat(m.opts.DatabasePath + "-wal"); err == nil {
+		size += wal.Size()
+	}
+	return size, true
+}
+
 // runBackup takes the snapshot, encrypts it and uploads it. The caller holds m.op.
 func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (BackupInfo, error) {
 	created, trigger, _ := ParseName(name)
@@ -776,11 +807,9 @@ func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (Backu
 	}
 	// The snapshot and the encrypted file (at most as large as the
 	// snapshot, it is compressed) live next to the database until uploaded.
-	if m.opts.DatabasePath != "" {
-		if st, err := os.Stat(m.opts.DatabasePath); err == nil {
-			if err := m.EnsureSpace(2 * st.Size()); err != nil {
-				return BackupInfo{}, err
-			}
+	if size, ok := m.databaseSize(ctx); ok {
+		if err := m.EnsureSpace(2 * size); err != nil {
+			return BackupInfo{}, err
 		}
 	}
 	tmp := filepath.Join(m.opts.DataDir, tmpDirName, name)

@@ -356,3 +356,67 @@ func TestUnpackOutOfSpaceKeepsTheCause(t *testing.T) {
 	assert.Equal(t, CheckPayload, c.Code)
 	require.ErrorIs(t, c.Err, ErrInsufficientSpace)
 }
+
+// The space a backup reserves for its snapshot follows the logical database
+// size; without it, the main file plus the WAL bounds the snapshot.
+func TestDatabaseSizeBoundsTheSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sqlite.db")
+	require.NoError(t, os.WriteFile(dbPath, make([]byte, 4096), 0600))
+	m := &Manager{opts: Options{DatabasePath: dbPath}}
+
+	size, ok := m.databaseSize(context.Background())
+	require.True(t, ok)
+	assert.Equal(t, int64(4096), size)
+
+	require.NoError(t, os.WriteFile(dbPath+"-wal", make([]byte, 8192), 0600))
+	size, ok = m.databaseSize(context.Background())
+	require.True(t, ok)
+	assert.Equal(t, int64(4096+8192), size, "pages in the WAL are part of the snapshot")
+
+	m.opts.DatabaseSize = func(context.Context) (int64, error) { return 1 << 30, nil }
+	size, ok = m.databaseSize(context.Background())
+	require.True(t, ok)
+	assert.Equal(t, int64(1<<30), size)
+
+	m.opts.DatabaseSize = func(context.Context) (int64, error) { return 0, errors.New("closed") }
+	size, ok = m.databaseSize(context.Background())
+	require.True(t, ok)
+	assert.Equal(t, int64(4096+8192), size, "falls back to the files")
+
+	m = &Manager{opts: Options{}}
+	_, ok = m.databaseSize(context.Background())
+	assert.False(t, ok)
+}
+
+// A backup refuses to start when the logical database (here larger than the
+// main file, as in WAL mode) does not fit twice next to the reserve.
+func TestBackupBudgetsTheLogicalDatabaseSize(t *testing.T) {
+	e := newTestEnv(t)
+	e.configure()
+	var snapshots int
+	e.diskFree = func(string) (int64, error) { return diskReserve + 4<<20, nil }
+	e.advance(rateWindow)
+	e.m = e.newManager("v1.2.3")
+	e.m.opts.DatabasePath = filepath.Join(e.dir, "live.db")
+	require.NoError(t, os.WriteFile(e.m.opts.DatabasePath, make([]byte, 4096), 0600))
+	e.m.opts.DatabaseSize = func(context.Context) (int64, error) { return 64 << 20, nil }
+	snapshot := e.m.opts.Snapshot
+	e.m.opts.Snapshot = func(ctx context.Context, dst string) error { snapshots++; return snapshot(ctx, dst) }
+
+	job, err := e.m.StartBackup(TriggerManual, admin)
+	require.NoError(t, err)
+	e.m.op.Lock()
+	e.m.op.Unlock()
+	list, err := e.m.List(context.Background())
+	require.NoError(t, err)
+	var failed BackupInfo
+	for _, x := range list {
+		if x.Name == job.Name {
+			failed = x
+		}
+	}
+	assert.Equal(t, StatusFailed, failed.Status)
+	assert.Contains(t, failed.Error, ErrInsufficientSpace.Error())
+	assert.Zero(t, snapshots, "refused before the snapshot is written")
+}
