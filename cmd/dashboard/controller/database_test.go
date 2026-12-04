@@ -1,8 +1,13 @@
 package controller
 
 import (
+	"errors"
+	"fmt"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -117,4 +122,35 @@ func TestDatabaseRoutesAccessControl(t *testing.T) {
 	// The administrator's web session reads the usage.
 	rec := env.as(env.adminCaller(), "GET", "/api/v1/database/usage", nil)
 	require.True(t, decodeResponse[any](t, rec).Success, rec.Body.String())
+}
+
+// Errors that are not one of the documented ones (SQLite failures, file
+// statistics) are logged and answered with the generic database error, as
+// updateConfig and getDatabaseUsage do: their text is internal.
+func TestDatabaseInternalErrorsAreNotExposed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldDB, oldLocalizer := singleton.DB, singleton.Localizer
+	t.Cleanup(func() { singleton.DB, singleton.Localizer = oldDB, oldLocalizer })
+	singleton.Localizer = i18n.NewLocalizer("en_US", "nezha", "translations", i18n.Translations)
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "sqlite.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+	singleton.DB = db
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("POST", "/api/v1/database/history-cleanup", strings.NewReader(`{"retention_days":30,"vacuum_mode":"none"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	commonHandler(startHistoryCleanup)(c)
+	resp := decodeResponse[any](t, rec)
+	require.False(t, resp.Success)
+	require.Equal(t, "database error", resp.Error, rec.Body.String())
+
+	// The documented errors keep their localized text, also when wrapped.
+	require.Equal(t, localizeDatabaseError(singleton.ErrDatabaseBusy).Error(), localizeDatabaseError(fmt.Errorf("start: %w", singleton.ErrDatabaseBusy)).Error())
+	var ge *gormError
+	require.ErrorAs(t, localizeDatabaseError(errors.New("open /var/lib/nezha/sqlite.db: permission denied")), &ge)
+	require.NoError(t, localizeDatabaseError(nil))
 }
