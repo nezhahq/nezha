@@ -780,14 +780,9 @@ func RunAutoHistoryCleanup() {
 		VacuumSkipped: model.HistoryVacuumNotRequested,
 		StartedAt:     formatJobTime(time.Now()),
 	}
-	before, err := readDBFileStats(ctx)
-	if err != nil {
-		failMaintenanceJob(job, jobStepReadStats, err)
-		return
-	}
-	if before.path != "" {
-		_ = os.Remove(vacuumMarkerPath(before.path, vacuumResultFile))
-	}
+	// The result marker of a compaction while restarting is left alone: it
+	// is the manual job the next start reports, which the automatic
+	// cleanup, kept in its own slot, does not replace.
 	setHistoryJob(job)
 	stopped, err := deleteHistoryWindowsUntil(ctx, historyCleanupSteps(time.Now(), days), func(n int64) {
 		job.DeletedRows += n

@@ -587,3 +587,38 @@ func TestAutoAndManualJobsKeepSeparateResults(t *testing.T) {
 	require.Contains(t, fields, "job")
 	require.Contains(t, fields, "auto_job")
 }
+
+// The result of a manual compaction while restarting is kept on disk until
+// the next manual job: the automatic cleanup in between must not remove it,
+// or the start after it would no longer report the manual result.
+func TestAutoCleanupKeepsTheRestartCompactionResult(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	setupAutoCleanupConfig(t, "jwt_secret_key: test\nagent_secret_key: agent\nservice_history_retention_days: 7\n")
+	restarts := withRestart(t, true)
+	path := testDBPath(t)
+
+	_, err := StartDatabaseCompaction(model.HistoryVacuumModeRestart)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return restarts.Load() == 1 }, 5*time.Second, 5*time.Millisecond)
+	// The process restarts and compacts, leaving the result marker.
+	dbMaintenanceMu.Unlock()
+	resetHistoryJobs()
+	RunPendingVacuum()
+	manual := currentHistoryJob()
+	require.Equal(t, model.HistoryCleanupSucceeded, manual.State, manual.Error)
+	require.True(t, manual.CompactOnly)
+
+	f := seedHistory(t, time.Now(), 10)
+	RunAutoHistoryCleanup()
+	auto := currentAutoHistoryJob()
+	require.Equal(t, model.HistoryCleanupSucceeded, auto.State, auto.Error)
+	require.EqualValues(t, f.deleted, auto.DeletedRows)
+	_, err = os.Stat(vacuumMarkerPath(path, vacuumResultFile))
+	require.NoError(t, err, "the automatic cleanup removed the result of the manual compaction")
+
+	// The next start reports the manual result again, and no automatic one.
+	resetHistoryJobs()
+	RunPendingVacuum()
+	require.Equal(t, manual, currentHistoryJob())
+	require.Equal(t, model.HistoryCleanupIdle, currentAutoHistoryJob().State)
+}
