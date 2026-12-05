@@ -40,6 +40,10 @@ var requestTypes = map[uint8]string{
 
 var errInvalidURL = errors.New("invalid webhook URL")
 
+// newRestrictedHTTPClient is swapped out by tests only, to reach a local test
+// server that the restricted client refuses on purpose.
+var newRestrictedHTTPClient = utils.NewRestrictedHTTPClient
+
 // Internal use
 type Provider struct {
 	ipAddr     string
@@ -74,6 +78,13 @@ func (provider *Provider) SetRecords(ctx context.Context, zone string,
 			}
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
+			// A response alone does not mean the record was updated: report
+			// anything but 2xx as a failure so that it is retried and logged.
+			// Redirects are not followed, so 3xx fails as well. Only the code
+			// is reported; the status text and body are written by the peer.
+			if resp.StatusCode < 200 || resp.StatusCode > 299 {
+				return nil, fmt.Errorf("failed to update a domain: %s. Cause by: unexpected HTTP status code %d", provider.domain, resp.StatusCode)
+			}
 		default:
 			return nil, fmt.Errorf("unsupported record type: %T", rec)
 		}
@@ -106,7 +117,7 @@ func (provider *Provider) prepareRequest(ctx context.Context) (*http.Request, *h
 	}
 	// Single SSRF check + dial pin; the returned client must be used by callers
 	// so the dialer's pinned IP and the validated URL stay in sync.
-	client, err := utils.NewRestrictedHTTPClient(u.String(), false)
+	client, err := newRestrictedHTTPClient(u.String(), false)
 	if err != nil {
 		return nil, nil, err
 	}
