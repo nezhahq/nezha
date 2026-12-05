@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/ddns"
@@ -34,9 +37,11 @@ func NewServerClass() *ServerClass {
 	}
 
 	var servers []model.Server
+	now := time.Now()
 	DB.Find(&servers)
 	for i := range servers {
 		innerS := &servers[i]
+		innerS.LastActive = persistedLastActive(innerS.ID, now)
 		model.InitServer(innerS)
 		sc.list[innerS.ID] = innerS
 		sc.uuidToID[innerS.UUID] = innerS.ID
@@ -48,6 +53,36 @@ func NewServerClass() *ServerClass {
 	model.OwnerIsAdminLookup = ownerIsAdmin
 
 	return sc
+}
+
+// persistedLastActive returns the last report time persisted for the server
+// by the online history (throttled, so up to OnlineActiveWindow earlier than
+// the actual last report), or zero if there is none. LastActive only lives in
+// memory, so without it a server that has not reported since the dashboard
+// started would show no last report time at all. The value is never later
+// than the actual last report, so a client judging online by
+// now-last_active <= window still sees the server offline no later than it
+// would have without the restart; internal online checks require Reporting,
+// which stays false until the Agent reports again.
+func persistedLastActive(serverID uint64, now time.Time) time.Time {
+	var lastActive []time.Time
+	if err := latestOnlineSession(DB, serverID).Pluck("last_active_at", &lastActive).Error; err != nil {
+		log.Printf("NEZHA>> Failed to load the last active time of server %d: %v", serverID, err)
+		return time.Time{}
+	}
+	// A time ahead of the clock (e.g. the clock was set back) would show the
+	// server online until the clock catches up.
+	if len(lastActive) == 0 || lastActive[0].IsZero() || lastActive[0].After(now) {
+		return time.Time{}
+	}
+	return lastActive[0]
+}
+
+// latestOnlineSession selects the server's latest online session, served by
+// idx_online_sessions_server_started (server_id, started_at).
+func latestOnlineSession(tx *gorm.DB, serverID uint64) *gorm.DB {
+	return tx.Model(&model.OnlineSession{}).Where("server_id = ?", serverID).
+		Order("started_at DESC").Order("id DESC").Limit(1)
 }
 
 func (c *ServerClass) ownerServerIDs(ownerUID uint64) []uint64 {

@@ -542,7 +542,10 @@ func InitServer(s *Server) {
 	s.State = &HostState{}
 	s.GeoIP = &GeoIP{}
 	s.ConfigCache = make(chan any, 1)
-	s.runtime.Store(&serverRuntimeHolder{canonical: s, state: cloneHostState(s.State), host: cloneHost(s.Host)})
+	// LastActive may be restored from persisted online sessions on startup; it
+	// is shown as the last report time but Reporting stays false until the
+	// Agent reports again.
+	s.runtime.Store(&serverRuntimeHolder{canonical: s, state: cloneHostState(s.State), host: cloneHost(s.Host), lastActive: s.LastActive})
 }
 
 func (s *Server) CopyFromRunningServer(old *Server) {
