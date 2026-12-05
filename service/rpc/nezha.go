@@ -437,7 +437,7 @@ func (s *NezhaHandler) onReportSystemInfo(c context.Context, r *pb.Host) (model.
 	 * 当 agent 重启时，bootTime 变大，agent 端会先上报 host 信息，然后上报 state 信息
 	 * 这时可以借助上报顺序的空档，立即记录停机前的数据并重置 Prev* 数据，并由接下来的 state 方法重新赋值
 	 */
-	result, err := server.RuntimeHandle().ApplyHostReport(&host, time.Now(), singleton.PersistHostRestart(server, &host))
+	result, err := singleton.ApplyHostReport(server, &host)
 	// Unchanged host reports must not persist the state ahead of its throttle.
 	if err == nil && result.HostChanged {
 		singleton.ServerSnapshotShared.MarkDirty(clientID)

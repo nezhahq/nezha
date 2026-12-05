@@ -1,10 +1,13 @@
 package singleton
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/nezhahq/nezha/model"
 )
@@ -31,7 +34,7 @@ func restartDashboard(t *testing.T) *model.Server {
 
 func reportHost(t *testing.T, s *model.Server, host model.Host) model.HostReportResult {
 	t.Helper()
-	result, err := s.RuntimeHandle().ApplyHostReport(&host, time.Now(), PersistHostRestart(s, &host))
+	result, err := ApplyHostReport(s, &host)
 	require.NoError(t, err)
 	if result.HostChanged { // as the RPC handler does
 		ServerSnapshotShared.MarkDirty(s.ID)
@@ -274,4 +277,81 @@ func TestServerSnapshotUnchangedHostDoesNotBypassStateThrottle(t *testing.T) {
 	host.Version = "1.0.1"
 	require.True(t, reportHost(t, s, host).HostChanged)
 	require.Contains(t, ServerSnapshotShared.dirty, uint64(1))
+}
+
+// A snapshot write that runs while the hourly record is in flight (here: from
+// inside its transaction, right before the traffic insert fails) must not
+// persist the transfer snapshots the failed record would have moved to, even
+// if the dashboard restarts right after.
+func TestServerSnapshotWriteDuringFailedHourlyRecord(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	reportHost(t, s, model.Host{BootTime: 1000})
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 100, NetOutTransfer: 10})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 300, NetOutTransfer: 30})
+
+	var flushed sync.WaitGroup
+	const callback = "test:fail_transfer_insert"
+	require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callback, func(db *gorm.DB) {
+		if db.Statement.Table != "transfers" {
+			return
+		}
+		flushed.Add(1)
+		go func() {
+			defer flushed.Done()
+			ServerSnapshotShared.MarkDirty(s.ID)
+			ServerSnapshotShared.Flush(false)
+		}()
+		_ = db.AddError(errors.New("injected transfer failure"))
+	}))
+	RecordTransferHourlyUsage(s)
+	require.NoError(t, DB.Callback().Create().Remove(callback))
+	flushed.Wait()
+
+	var row model.ServerSnapshot
+	require.NoError(t, DB.First(&row, "server_id = ?", 1).Error)
+	require.Equal(t, [2]uint64{100, 10}, [2]uint64{row.PrevTransferIn, row.PrevTransferOut})
+	in, _ := recordedTransfer(t)
+	require.Zero(t, in)
+
+	restored := restartDashboard(t)
+	RecordTransferHourlyUsage(restored)
+	in, out := recordedTransfer(t)
+	require.Equal(t, [2]uint64{200, 20}, [2]uint64{in, out})
+}
+
+// An Agent restart handled while the hourly record is in flight settles the
+// traffic after it, not a second time from the same snapshots.
+func TestServerSnapshotAgentRestartDuringHourlyRecord(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	reportHost(t, s, model.Host{BootTime: 1000})
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 100, NetOutTransfer: 10})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 300, NetOutTransfer: 30})
+
+	var restarted sync.WaitGroup
+	const callback = "test:agent_restart_during_record"
+	require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callback, func(db *gorm.DB) {
+		if db.Statement.Table != "transfers" {
+			return
+		}
+		restarted.Add(1)
+		go func() {
+			defer restarted.Done()
+			host := model.Host{BootTime: 2000}
+			if _, err := ApplyHostReport(s, &host); err != nil {
+				t.Error(err)
+			}
+		}()
+		time.Sleep(50 * time.Millisecond) // give the restart a chance to overtake
+	}))
+	RecordTransferHourlyUsage(s)
+	restarted.Wait()
+	require.NoError(t, DB.Callback().Create().Remove(callback))
+
+	in, out := recordedTransfer(t)
+	require.Equal(t, [2]uint64{200, 20}, [2]uint64{in, out}, "recorded once")
+	require.Zero(t, s.RuntimeSnapshot().PrevTransferInSnapshot)
 }

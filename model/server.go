@@ -509,42 +509,27 @@ func (s *Server) TransferSnapshotDelta() (inbound, outbound, snapshotIn, snapsho
 }
 
 func (s *Server) TransferDeltaAndAdvance() (inbound, outbound uint64, deltaIn, deltaOut uint64) {
-	advance := s.AdvanceTransferSnapshots()
+	advance, _, ok := s.PeekTransferAdvance()
+	if !ok {
+		return 0, 0, 0, 0
+	}
+	s.ApplyTransferAdvance(advance)
 	return advance.In, advance.Out, advance.DeltaIn, advance.DeltaOut
 }
 
-// TransferAdvance is the result of AdvanceTransferSnapshots.
+// TransferAdvance is the traffic since the transfer snapshots, see
+// PeekTransferAdvance.
 type TransferAdvance struct {
-	In, Out           uint64 // the transfer snapshots now
-	PrevIn, PrevOut   uint64 // the transfer snapshots before
+	In, Out           uint64 // the totals the snapshots move to
+	PrevIn, PrevOut   uint64 // the snapshots before
 	DeltaIn, DeltaOut uint64
 }
 
-// RevertTransferAdvance undoes an advance whose traffic could not be recorded,
-// so that the next record includes it. Nothing happens if the snapshots have
-// changed since (for example after an Agent restart).
-func (s *Server) RevertTransferAdvance(advance TransferAdvance) bool {
-	holder := s.RuntimeHandle().holder
-	holder.mu.Lock()
-	defer holder.mu.Unlock()
-	if holder.prevIn != advance.In || holder.prevOut != advance.Out {
-		return false
-	}
-	if advance.PrevIn == advance.In && advance.PrevOut == advance.Out {
-		return true
-	}
-	holder.prevIn, holder.prevOut = advance.PrevIn, advance.PrevOut
-	if holder.canonical != nil {
-		holder.canonical.PrevTransferInSnapshot = advance.PrevIn
-		holder.canonical.PrevTransferOutSnapshot = advance.PrevOut
-	}
-	holder.revision = NextServerSnapshotRevision()
-	return true
-}
-
-// AdvanceTransferSnapshots returns the traffic since the transfer snapshots
-// and moves them to the current totals.
-func (s *Server) AdvanceTransferSnapshots() (advance TransferAdvance) {
+// PeekTransferAdvance returns the traffic since the transfer snapshots without
+// moving them, together with the runtime state it was computed from. Recording
+// the traffic and ApplyTransferAdvance afterwards keep the snapshots in memory
+// at what has been recorded, so nothing else persists them ahead of it.
+func (s *Server) PeekTransferAdvance() (TransferAdvance, RuntimeSnapshot, bool) {
 	runtimeHolderInitMu.Lock()
 	holder := s.runtime.Load()
 	if holder == nil {
@@ -555,20 +540,32 @@ func (s *Server) AdvanceTransferSnapshots() (advance TransferAdvance) {
 	holder.mu.Lock()
 	defer holder.mu.Unlock()
 	if holder.canonical != s || holder.state == nil {
-		return TransferAdvance{}
+		return TransferAdvance{}, RuntimeSnapshot{}, false
 	}
 	inbound, outbound := holder.state.NetInTransfer, holder.state.NetOutTransfer
-	advance = TransferAdvance{In: inbound, Out: outbound, PrevIn: holder.prevIn, PrevOut: holder.prevOut,
+	advance := TransferAdvance{In: inbound, Out: outbound, PrevIn: holder.prevIn, PrevOut: holder.prevOut,
 		DeltaIn: inbound - min(inbound, holder.prevIn), DeltaOut: outbound - min(outbound, holder.prevOut)}
-	if holder.prevIn != inbound || holder.prevOut != outbound {
-		holder.revision = NextServerSnapshotRevision()
+	runtime := RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, Reporting: holder.reporting,
+		ReportSequence: holder.reportSequence, PrevTransferInSnapshot: inbound, PrevTransferOutSnapshot: outbound, Revision: holder.revision}
+	return advance, runtime, true
+}
+
+// ApplyTransferAdvance moves the transfer snapshots once the traffic of advance
+// has been recorded. It does nothing if they changed since the peek.
+func (s *Server) ApplyTransferAdvance(advance TransferAdvance) bool {
+	holder := s.RuntimeHandle().holder
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	if holder.prevIn != advance.PrevIn || holder.prevOut != advance.PrevOut {
+		return false
 	}
-	holder.prevIn, holder.prevOut = inbound, outbound
+	holder.revision = NextServerSnapshotRevision()
+	holder.prevIn, holder.prevOut = advance.In, advance.Out
 	if holder.canonical != nil {
-		holder.canonical.PrevTransferInSnapshot = inbound
-		holder.canonical.PrevTransferOutSnapshot = outbound
+		holder.canonical.PrevTransferInSnapshot = advance.In
+		holder.canonical.PrevTransferOutSnapshot = advance.Out
 	}
-	return
+	return true
 }
 
 func cloneHostState(state *HostState) *HostState {

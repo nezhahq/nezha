@@ -34,6 +34,22 @@ type ServerSnapshotWriter struct {
 
 var ServerSnapshotShared = NewServerSnapshotWriter()
 
+// transferBaselineMu serializes everything that reads or persists the transfer
+// snapshots (PrevTransferIn/Out) apart from state reports: the hourly traffic
+// record, snapshot writes and host reports, whose Agent restart handling
+// records traffic and resets them. A snapshot write can therefore neither
+// persist snapshots whose traffic is not recorded yet, nor replace newer ones
+// with what it read before a record committed.
+var transferBaselineMu sync.Mutex
+
+// ApplyHostReport applies a host report of the server, recording the traffic
+// of an Agent restart together with its snapshot.
+func ApplyHostReport(server *model.Server, host *model.Host) (model.HostReportResult, error) {
+	transferBaselineMu.Lock()
+	defer transferBaselineMu.Unlock()
+	return server.RuntimeHandle().ApplyHostReport(host, time.Now(), PersistHostRestart(server, host))
+}
+
 func NewServerSnapshotWriter() *ServerSnapshotWriter {
 	return &ServerSnapshotWriter{dirty: make(map[uint64]struct{}), lastState: make(map[uint64]time.Time)}
 }
@@ -76,6 +92,8 @@ func (w *ServerSnapshotWriter) Flush(all bool) {
 	}
 	w.flushMu.Lock()
 	defer w.flushMu.Unlock()
+	transferBaselineMu.Lock()
+	defer transferBaselineMu.Unlock()
 	w.mu.Lock()
 	dirty := w.dirty
 	w.dirty = make(map[uint64]struct{})

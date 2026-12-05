@@ -177,25 +177,36 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		slist = utils.Seq2To1(ServerShared.Range)
 	}
 
+	// Serialized with snapshot writes and Agent restarts: the transfer
+	// snapshots in memory only move on once the traffic up to them is recorded,
+	// and nothing persists them in between.
+	transferBaselineMu.Lock()
+	defer transferBaselineMu.Unlock()
+
 	var snapshots []model.ServerSnapshot
-	type advanced struct {
+	type peeked struct {
 		server  *model.Server
 		advance model.TransferAdvance
 	}
-	var advances []advanced
+	var peeks []peeked
 	for server := range slist {
-		advance := server.AdvanceTransferSnapshots()
-		advances = append(advances, advanced{server, advance})
-		deltaIn, deltaOut := advance.DeltaIn, advance.DeltaOut
-		// The advanced transfer snapshots are persisted with the traffic they
-		// account for: restoring older ones would record it again.
-		if row, ok := serverSnapshotRow(server); ok {
-			snapshots = append(snapshots, row)
+		advance, runtime, ok := server.PeekTransferAdvance()
+		if !ok {
+			continue
 		}
+		moved := advance.PrevIn != advance.In || advance.PrevOut != advance.Out
+		if !moved && runtime.Revision == 0 {
+			continue
+		}
+		peeks = append(peeks, peeked{server, advance})
+		// The moved transfer snapshots are persisted with the traffic they
+		// account for: restoring older ones would record it again.
+		runtime.Revision = model.NextServerSnapshotRevision()
+		snapshots = append(snapshots, buildServerSnapshot(server.ID, runtime, serverCountryCode(server)))
 		tx := model.Transfer{
 			ServerID: server.ID,
-			In:       deltaIn,
-			Out:      deltaOut,
+			In:       advance.DeltaIn,
+			Out:      advance.DeltaOut,
 		}
 		if tx.In == 0 && tx.Out == 0 {
 			continue
@@ -204,7 +215,7 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		txs = append(txs, tx)
 	}
 
-	if len(txs) == 0 && len(snapshots) == 0 {
+	if len(snapshots) == 0 {
 		return
 	}
 	err := DB.Transaction(func(db *gorm.DB) error {
@@ -215,17 +226,16 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		}
 		return upsertServerSnapshots(db, snapshots)
 	})
-	if err != nil {
-		// The traffic was not recorded: move the transfer snapshots back so
-		// that the next record includes it, instead of a later snapshot
-		// write persisting the advanced ones without it.
-		for _, a := range advances {
-			moved := a.advance.PrevIn != a.advance.In || a.advance.PrevOut != a.advance.Out
-			if moved && a.server.RevertTransferAdvance(a.advance) && ServerSnapshotShared != nil {
-				ServerSnapshotShared.MarkDirty(a.server.ID)
+	if err == nil {
+		for _, p := range peeks {
+			// Later snapshot writes must carry a newer revision than the one
+			// just written, even where the snapshots did not move.
+			if !p.server.ApplyTransferAdvance(p.advance) {
+				p.server.TouchSnapshot()
 			}
 		}
 	}
+	// On failure nothing moved: the next record includes this traffic.
 	if len(txs) > 0 || err != nil {
 		log.Printf("NEZHA>> Saved traffic metrics to database. Affected %d row(s), Error: %v", len(txs), err)
 	}
