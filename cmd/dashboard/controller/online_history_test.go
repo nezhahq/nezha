@@ -44,10 +44,9 @@ func setupOnlineHistoryControllerTest(t *testing.T) (visibleServer, hiddenServer
 	singleton.Loc = time.FixedZone("TEST", 8*3600)
 
 	visibleServer = &model.Server{
-		Common:     model.Common{ID: 1},
-		Name:       "visible",
-		UUID:       "online-history-visible",
-		LastActive: time.Now(),
+		Common: model.Common{ID: 1},
+		Name:   "visible",
+		UUID:   "online-history-visible",
 	}
 	hiddenServer = &model.Server{
 		Common:       model.Common{ID: 2},
@@ -57,6 +56,8 @@ func setupOnlineHistoryControllerTest(t *testing.T) (visibleServer, hiddenServer
 	}
 	singleton.ServerShared.InsertForTest(visibleServer)
 	singleton.ServerShared.InsertForTest(hiddenServer)
+	visibleLease := visibleServer.AttachStateStream(serverEditStateStream{})
+	require.True(t, visibleLease.UpdateState(&model.HostState{}, time.Now()))
 
 	t.Cleanup(func() {
 		_ = sqlDB.Close()
@@ -386,4 +387,20 @@ func TestUpdateConfigFailedSavePreservesRetention(t *testing.T) {
 	var retained model.OnlineSession
 	require.NoError(t, singleton.DB.First(&retained, old.ID).Error)
 	require.Equal(t, old.ID, retained.ID)
+}
+
+func TestGetServerOnlineHistoryKeepsLastActiveAfterDisconnect(t *testing.T) {
+	visible, _ := setupOnlineHistoryControllerTest(t)
+	lease := visible.AttachStateStream(serverEditStateStream{})
+	activeAt := time.Now().Add(-time.Second).UTC().Truncate(time.Second)
+	require.True(t, lease.UpdateState(&model.HostState{}, activeAt))
+	require.True(t, lease.Clear())
+
+	c := onlineHistoryCtxAsMember(t, "1", "")
+	resp, err := getServerOnlineHistory(c)
+	require.NoError(t, err)
+	// Offline as soon as the stream ends, while the last report time stays.
+	require.False(t, resp.CurrentlyOnline)
+	require.NotNil(t, resp.LastActive)
+	require.True(t, activeAt.Equal(*resp.LastActive))
 }
