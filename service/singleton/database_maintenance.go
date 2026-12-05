@@ -161,12 +161,18 @@ func SetAutoHistoryRetentionDays(days int) (int, error) {
 	if !ValidAutoHistoryRetentionDays(days) {
 		return 0, ErrInvalidAutoRetentionDays
 	}
-	available, err := serviceHistoryAvailable(context.Background())
-	if err != nil {
-		return 0, err
-	}
-	if !available {
-		return 0, ErrServiceHistoryUnavailable
+	// Turning the cleanup off must always be possible. Only enabling it needs
+	// the history in SQLite: a dashboard that moved to TSDB (or lost the
+	// table) would otherwise keep a retention it cannot clear, and the daily
+	// cleanup would resume with it as soon as SQLite history came back.
+	if days != 0 {
+		available, err := serviceHistoryAvailable(context.Background())
+		if err != nil {
+			return 0, err
+		}
+		if !available {
+			return 0, ErrServiceHistoryUnavailable
+		}
 	}
 	if Conf == nil || Conf.Config == nil {
 		return 0, errors.New("config is not initialized")

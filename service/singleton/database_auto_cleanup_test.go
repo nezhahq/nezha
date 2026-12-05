@@ -507,3 +507,32 @@ func TestAutoHistoryCleanupLocksBeforeReadingTheDatabase(t *testing.T) {
 	require.Equal(t, int64(f.kept+f.deleted), historyRowCount(t))
 	require.Equal(t, model.HistoryCleanupIdle, currentHistoryJob().State)
 }
+
+// Turning the automatic cleanup off works even when service history is not in
+// SQLite: a dashboard that moved to TSDB must be able to clear a retention it
+// saved earlier, or the cleanup would resume with it once the table came back.
+// Enabling it still needs the history.
+func TestSetAutoHistoryRetentionDaysDisablesWithoutHistory(t *testing.T) {
+	newHistoryCleanupTestDB(t)
+	cfgPath := setupAutoCleanupConfig(t, "jwt_secret_key: test\nagent_secret_key: agent\nservice_history_retention_days: 90\n")
+	require.Equal(t, 90, Conf.AutoHistoryRetentionDays())
+	require.NoError(t, DB.Migrator().DropTable(&model.ServiceHistory{}))
+
+	_, err := SetAutoHistoryRetentionDays(30)
+	require.ErrorIs(t, err, ErrServiceHistoryUnavailable, "enabling needs the history in SQLite")
+	require.Equal(t, 90, Conf.AutoHistoryRetentionDays())
+
+	days, err := SetAutoHistoryRetentionDays(0)
+	require.NoError(t, err)
+	require.Zero(t, days)
+	require.Zero(t, Conf.AutoHistoryRetentionDays())
+	reloaded := &model.Config{}
+	require.NoError(t, reloaded.Read(cfgPath, nil))
+	require.Zero(t, reloaded.AutoHistoryRetentionDays(), "the cleared retention must survive a restart")
+
+	// A disabled cleanup does nothing once the table is back.
+	require.NoError(t, DB.AutoMigrate(&model.ServiceHistory{}))
+	f := seedHistory(t, time.Now(), 20)
+	RunAutoHistoryCleanup()
+	require.Equal(t, int64(f.kept+f.deleted), historyRowCount(t))
+}
