@@ -2,6 +2,7 @@ package singleton
 
 import (
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -117,13 +118,17 @@ func (w *ServerSnapshotWriter) Flush(all bool) {
 			rows = append(rows, row)
 		}
 	}
-	if err := DB.Transaction(func(tx *gorm.DB) error { return upsertServerSnapshots(tx, rows) }); err != nil {
-		log.Printf("NEZHA>> Failed to persist server snapshots: %v", err)
-		w.mu.Lock()
-		for id := range dirty {
-			w.dirty[id] = struct{}{}
+	err := DB.Transaction(func(tx *gorm.DB) error { return upsertServerSnapshots(tx, rows) })
+	if err == nil {
+		return
+	}
+	log.Printf("NEZHA>> Failed to persist server snapshots in one batch, persisting them per server: %v", err)
+	// A server whose snapshot cannot be written must not hold back the others.
+	for _, row := range rows {
+		if err := upsertServerSnapshots(DB, []model.ServerSnapshot{row}); err != nil {
+			log.Printf("NEZHA>> Failed to persist the snapshot of server %d: %v", row.ServerID, err)
+			w.MarkDirty(row.ServerID)
 		}
-		w.mu.Unlock()
 	}
 }
 
@@ -146,8 +151,8 @@ func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot) model.S
 	row := model.ServerSnapshot{
 		ServerID:        serverID,
 		CountryCode:     runtime.CountryCode,
-		PrevTransferIn:  runtime.PrevTransferInSnapshot,
-		PrevTransferOut: runtime.PrevTransferOutSnapshot,
+		PrevTransferIn:  clampToInt64(runtime.PrevTransferInSnapshot),
+		PrevTransferOut: clampToInt64(runtime.PrevTransferOutSnapshot),
 		Revision:        runtime.Revision,
 		UpdatedAt:       time.Now().UTC(),
 	}
@@ -162,6 +167,12 @@ func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot) model.S
 		}
 	}
 	return row
+}
+
+// clampToInt64 keeps a counter within what SQLite stores: database/sql
+// refuses uint64 values with the high bit set.
+func clampToInt64(v uint64) uint64 {
+	return min(v, math.MaxInt64)
 }
 
 // upsertServerSnapshots writes rows, replacing only stored rows with a lower
