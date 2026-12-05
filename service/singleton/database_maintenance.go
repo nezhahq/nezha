@@ -213,11 +213,14 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 	if err != nil {
 		return nil, err
 	}
-	diskFree, _ := st.diskFree()
+	// Keep whether the free space is known: a full disk is also 0, and the
+	// admin page must refuse to compact on it instead of reading it as unknown.
+	diskFree, diskFreeKnown := st.diskFree()
 	u := &model.DatabaseUsage{
 		DBSize:           st.size(),
 		FreePagesSize:    st.freeSize(),
 		DiskFree:         diskFree,
+		DiskFreeKnown:    diskFreeKnown,
 		RestartAvailable: restartAvailable(st.path),
 		Job:              currentHistoryJob(),
 	}
@@ -510,29 +513,32 @@ func deleteHistoryWindows(ctx context.Context, steps []historyCleanupStep, progr
 // dbMaintenanceMu: a job that restarts the dashboard holds it until exit.
 func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 	ctx := context.Background()
-	fail := func(err error) {
+	// The job, error included, is answered to the admin page: the SQLite
+	// error text (paths, statements) only goes to the log, and the job names
+	// the failed step, like the generic "database error" of the endpoints.
+	fail := func(step string, err error) {
 		log.Printf("NEZHA>> service history cleanup failed after deleting %d rows: %v", job.DeletedRows, err)
 		job.State = model.HistoryCleanupFailed
-		job.Error = err.Error()
+		job.Error = historyJobError(job.DeletedRows, step)
 		job.FinishedAt = formatJobTime(time.Now())
 		setHistoryJob(job)
 	}
 	before, err := readDBFileStats(ctx)
 	if err != nil {
-		fail(err)
+		fail("reading the database statistics failed", err)
 		return false
 	}
 	if err := deleteHistoryWindows(ctx, historyCleanupSteps(time.Now(), job.RetentionDays), func(n int64) {
 		job.DeletedRows += n
 		setHistoryJob(job)
 	}); err != nil {
-		fail(err)
+		fail("deleting the rows failed", err)
 		return false
 	}
 
 	if job.VacuumMode == model.HistoryVacuumModeRestart {
 		if err := requestVacuumOnRestart(job, dbPath, before.size()); err != nil {
-			fail(fmt.Errorf("deleted %d rows, but the compaction could not be scheduled: %w", job.DeletedRows, err))
+			fail("the compaction could not be scheduled", err)
 			return false
 		}
 		return true
@@ -541,7 +547,7 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 	if job.VacuumMode == model.HistoryVacuumModeOnline {
 		st, err := readDBFileStats(ctx)
 		if err != nil {
-			fail(err)
+			fail("reading the database statistics failed", err)
 			return false
 		}
 		if !vacuumHasSpace(st) {
@@ -550,7 +556,7 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 			job.State = model.HistoryCleanupVacuuming
 			setHistoryJob(job)
 			if err := execVacuum(ctx); err != nil {
-				fail(fmt.Errorf("deleted %d rows, but VACUUM failed: %w", job.DeletedRows, err))
+				fail("VACUUM failed", err)
 				return false
 			}
 		}
@@ -564,6 +570,12 @@ func runHistoryCleanup(job model.HistoryCleanupJob, dbPath string) bool {
 	setHistoryJob(job)
 	log.Printf("NEZHA>> service history cleanup: deleted %d rows older than %d days, freed %d bytes", job.DeletedRows, job.RetentionDays, job.FreedSize)
 	return false
+}
+
+// historyJobError is the error a failed job reports to the admin page: the
+// rows already deleted and the failed step, the details are in the log.
+func historyJobError(deletedRows int64, step string) string {
+	return fmt.Sprintf("deleted %d rows, but %s; see the dashboard log for details", deletedRows, step)
 }
 
 // vacuumHasSpace reports whether VACUUM can run: it writes the compacted copy

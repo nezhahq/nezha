@@ -178,7 +178,9 @@ func TestVacuumOnRestartFailureAndDiskFull(t *testing.T) {
 	RunPendingVacuum()
 	job := currentHistoryJob()
 	require.Equal(t, model.HistoryCleanupFailed, job.State)
-	require.Contains(t, job.Error, "injected VACUUM failure")
+	require.Contains(t, job.Error, "VACUUM failed")
+	require.Contains(t, job.Error, "dashboard log")
+	require.NotContains(t, job.Error, "injected", "SQLite's error text stays in the log")
 
 	execVacuum = originalExec
 	diskFreeFunc = func(string) (int64, error) { return 1, nil }

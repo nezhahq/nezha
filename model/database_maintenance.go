@@ -57,10 +57,14 @@ type DatabaseUsage struct {
 	DBSize int64 `json:"db_size"`
 	// FreePagesSize is the space VACUUM can give back right now.
 	FreePagesSize int64 `json:"free_pages_size"`
-	// DiskFree is the free space of the file system holding the database,
-	// 0 when it cannot be determined (the checks then do not use it) or
-	// when the file system is full (the checks refuse to compact).
+	// DiskFree is the free space of the file system holding the database.
+	// It is only meaningful when DiskFreeKnown is true.
 	DiskFree int64 `json:"disk_free"`
+	// DiskFreeKnown tells a full disk (DiskFree 0, compacting is refused)
+	// from a free space the file system does not report (DiskFree 0, not
+	// checked). Both used to be a bare 0, so clients could not refuse to
+	// compact on a full disk.
+	DiskFreeKnown bool `json:"disk_free_known"`
 	// HistoryAvailable is false when service history is not kept in SQLite
 	// (TSDB enabled); the cleanup is unavailable then.
 	HistoryAvailable bool `json:"history_available"`
