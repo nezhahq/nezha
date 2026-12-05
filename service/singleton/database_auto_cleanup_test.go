@@ -223,15 +223,19 @@ func TestAutoHistoryCleanupIgnoresUnsavedRetention(t *testing.T) {
 	release := make(chan struct{})
 	saveErr := errors.New("disk full")
 	commitErr := make(chan error, 1)
+	// require must not run outside the test goroutine: record the value and
+	// check it there.
+	var persistedDays int
 	go func() {
 		commitErr <- Conf.CommitAutoHistoryRetention(7, func(days int) error {
-			require.Equal(t, 7, days)
+			persistedDays = days
 			close(saving)
 			<-release
 			return saveErr
 		})
 	}()
 	<-saving
+	require.Equal(t, 7, persistedDays)
 
 	// The scheduled run fires while the save is still in progress.
 	require.Zero(t, Conf.AutoHistoryRetentionDays())
@@ -273,21 +277,29 @@ func TestRegisterAutoHistoryCleanupCron(t *testing.T) {
 	require.NoError(t, DB.AutoMigrate(&model.Cron{}))
 	origCron, origLoc := CronShared, Loc
 	Loc = time.UTC
-	CronShared = NewCronClass()
 	t.Cleanup(func() {
-		CronShared.Close()
 		CronShared, Loc = origCron, origLoc
 	})
+	ref := time.Date(2026, 1, 2, 10, 20, 30, 0, time.UTC)
+	// nextRun registers the cleanup on a new scheduler with the variable set
+	// to spec, checks that exactly one job was added, and returns its next
+	// run after ref.
+	nextRun := func(spec string) time.Time {
+		t.Helper()
+		CronShared = NewCronClass()
+		t.Cleanup(CronShared.Close)
+		t.Setenv(EnvAutoHistoryCleanupCron, spec)
+		require.NoError(t, RegisterAutoHistoryCleanupCron())
+		entries := CronShared.Entries()
+		require.Len(t, entries, 1, spec)
+		return entries[0].Schedule.Next(ref)
+	}
+	defaultNext := time.Date(2026, 1, 3, 3, 0, 0, 0, time.UTC)
 
-	t.Setenv(EnvAutoHistoryCleanupCron, "")
-	require.NoError(t, RegisterAutoHistoryCleanupCron())
-
-	t.Setenv(EnvAutoHistoryCleanupCron, "@every 1h")
-	require.NoError(t, RegisterAutoHistoryCleanupCron())
-
+	require.Equal(t, defaultNext, nextRun(""), "the default runs daily at 03:00")
+	require.Equal(t, ref.Add(time.Hour), nextRun("@every 1h"), "a valid override replaces the default")
 	// Invalid override falls back to the default schedule without failing startup.
-	t.Setenv(EnvAutoHistoryCleanupCron, "not-a-valid-cron")
-	require.NoError(t, RegisterAutoHistoryCleanupCron())
+	require.Equal(t, defaultNext, nextRun("not-a-valid-cron"))
 }
 
 // An incremental database reports incremental_vacuum=true, recommends online

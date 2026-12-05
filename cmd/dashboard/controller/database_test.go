@@ -312,6 +312,7 @@ func TestDatabaseInternalErrorsAreNotExposed(t *testing.T) {
 		var ge *gormError
 		require.False(t, errors.As(got, &ge), err.Error())
 	}
+	require.NoError(t, localizeDatabaseError(nil))
 
 	dbDir := t.TempDir()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(dbDir, "sqlite.db")), &gorm.Config{})
@@ -354,4 +355,18 @@ func TestDatabaseInternalErrorsAreNotExposed(t *testing.T) {
 	require.Equal(t, "database error", resp.Error)
 	require.NotContains(t, w.Body.String(), "private-config-dir")
 	require.Zero(t, cfg.AutoHistoryRetentionDays())
+
+	// A SQLite failure (here a closed database) is answered the same way.
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+	r.POST("/api/v1/database/history-cleanup", commonHandler(startHistoryCleanup))
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/database/history-cleanup", strings.NewReader(`{"retention_days":30,"vacuum_mode":"none"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	resp = model.CommonResponse[any]{}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.False(t, resp.Success)
+	require.Equal(t, "database error", resp.Error, w.Body.String())
 }
