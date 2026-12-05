@@ -33,7 +33,9 @@ func reportHost(t *testing.T, s *model.Server, host model.Host) model.HostReport
 	t.Helper()
 	result, err := s.RuntimeHandle().ApplyHostReport(&host, time.Now(), PersistHostRestart(s, &host))
 	require.NoError(t, err)
-	ServerSnapshotShared.MarkDirty(s.ID)
+	if result.HostChanged { // as the RPC handler does
+		ServerSnapshotShared.MarkDirty(s.ID)
+	}
 	return result
 }
 
@@ -213,4 +215,63 @@ func TestServerSnapshotsOfDeletedServersAreRemoved(t *testing.T) {
 	var ids []uint64
 	require.NoError(t, DB.Model(&model.ServerSnapshot{}).Pluck("server_id", &ids).Error)
 	require.Equal(t, []uint64{1}, ids)
+}
+
+// A failed hourly record must not lose its traffic: neither the next record nor
+// one after a restart (via a snapshot written in between) may skip it.
+func TestServerSnapshotFailedHourlyRecordIsRecordedLater(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		name := "same_process"
+		if restart {
+			name = "after_restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			setupServerSnapshotTest(t)
+			s := restartDashboard(t)
+			reportHost(t, s, model.Host{BootTime: 1000})
+			lease := s.AttachStateStream(&fakeStateStream{})
+			reportState(t, lease, s, model.HostState{NetInTransfer: 100, NetOutTransfer: 10})
+			reportState(t, lease, s, model.HostState{NetInTransfer: 300, NetOutTransfer: 30})
+
+			require.NoError(t, DB.Exec(`CREATE TRIGGER fail_transfer_insert BEFORE INSERT ON transfers
+BEGIN SELECT RAISE(ABORT, 'injected transfer failure'); END`).Error)
+			RecordTransferHourlyUsage(s)
+			require.NoError(t, DB.Exec("DROP TRIGGER fail_transfer_insert").Error)
+			in, _ := recordedTransfer(t)
+			require.Zero(t, in)
+			runtime := s.RuntimeSnapshot()
+			require.Equal(t, [2]uint64{100, 10}, [2]uint64{runtime.PrevTransferInSnapshot, runtime.PrevTransferOutSnapshot})
+			ServerSnapshotShared.Flush(false)
+
+			if restart {
+				s = restartDashboard(t)
+			}
+			RecordTransferHourlyUsage(s)
+			in, out := recordedTransfer(t)
+			require.Equal(t, [2]uint64{200, 20}, [2]uint64{in, out})
+		})
+	}
+}
+
+// Host reports without changes do not schedule a write, which would persist the
+// latest state ahead of its throttle.
+func TestServerSnapshotUnchangedHostDoesNotBypassStateThrottle(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	host := model.Host{BootTime: 1000, Version: "1.0.0"}
+	reportHost(t, s, host)
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{Uptime: 1, NetInTransfer: 1, NetOutTransfer: 1})
+	ServerSnapshotShared.Flush(false)
+	reportState(t, lease, s, model.HostState{Uptime: 2, NetInTransfer: 2, NetOutTransfer: 2})
+	require.Empty(t, ServerSnapshotShared.dirty, "within the state throttle")
+
+	result := reportHost(t, s, host)
+	require.True(t, result.Equal)
+	require.False(t, result.HostChanged)
+	require.Empty(t, ServerSnapshotShared.dirty)
+
+	host.Version = "1.0.1"
+	require.True(t, reportHost(t, s, host).HostChanged)
+	require.Contains(t, ServerSnapshotShared.dirty, uint64(1))
 }

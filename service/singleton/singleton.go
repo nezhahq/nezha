@@ -178,8 +178,15 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 	}
 
 	var snapshots []model.ServerSnapshot
+	type advanced struct {
+		server  *model.Server
+		advance model.TransferAdvance
+	}
+	var advances []advanced
 	for server := range slist {
-		_, _, deltaIn, deltaOut := server.TransferDeltaAndAdvance()
+		advance := server.AdvanceTransferSnapshots()
+		advances = append(advances, advanced{server, advance})
+		deltaIn, deltaOut := advance.DeltaIn, advance.DeltaOut
 		// The advanced transfer snapshots are persisted with the traffic they
 		// account for: restoring older ones would record it again.
 		if row, ok := serverSnapshotRow(server); ok {
@@ -208,6 +215,17 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		}
 		return upsertServerSnapshots(db, snapshots)
 	})
+	if err != nil {
+		// The traffic was not recorded: move the transfer snapshots back so
+		// that the next record includes it, instead of a later snapshot
+		// write persisting the advanced ones without it.
+		for _, a := range advances {
+			moved := a.advance.PrevIn != a.advance.In || a.advance.PrevOut != a.advance.Out
+			if moved && a.server.RevertTransferAdvance(a.advance) && ServerSnapshotShared != nil {
+				ServerSnapshotShared.MarkDirty(a.server.ID)
+			}
+		}
+	}
 	if len(txs) > 0 || err != nil {
 		log.Printf("NEZHA>> Saved traffic metrics to database. Affected %d row(s), Error: %v", len(txs), err)
 	}

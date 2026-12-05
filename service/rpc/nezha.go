@@ -438,7 +438,8 @@ func (s *NezhaHandler) onReportSystemInfo(c context.Context, r *pb.Host) (model.
 	 * 这时可以借助上报顺序的空档，立即记录停机前的数据并重置 Prev* 数据，并由接下来的 state 方法重新赋值
 	 */
 	result, err := server.RuntimeHandle().ApplyHostReport(&host, time.Now(), singleton.PersistHostRestart(server, &host))
-	if err == nil && result.Applied {
+	// Unchanged host reports must not persist the state ahead of its throttle.
+	if err == nil && result.HostChanged {
 		singleton.ServerSnapshotShared.MarkDirty(clientID)
 	}
 	return result, err

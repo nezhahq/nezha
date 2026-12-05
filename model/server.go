@@ -145,7 +145,10 @@ type HostReportResult struct {
 	Equal    bool
 	Stale    bool
 	Restart  bool
-	Transfer Transfer
+	// HostChanged reports whether the stored host information changed, so
+	// that it has to be persisted again.
+	HostChanged bool
+	Transfer    Transfer
 }
 
 func (s *Server) RuntimeHandle() RuntimeHandle {
@@ -177,6 +180,7 @@ func (handle RuntimeHandle) ApplyHostReport(host *Host, createdAt time.Time, per
 		holder.revision = NextServerSnapshotRevision()
 		result.Applied = true
 		result.Initial = true
+		result.HostChanged = true
 		return result, nil
 	}
 	if host.BootTime < holder.host.BootTime {
@@ -186,6 +190,7 @@ func (handle RuntimeHandle) ApplyHostReport(host *Host, createdAt time.Time, per
 	if host.BootTime == holder.host.BootTime {
 		if !reflect.DeepEqual(holder.host, host) {
 			holder.revision = NextServerSnapshotRevision()
+			result.HostChanged = true
 		}
 		holder.host = cloneHost(host)
 		canonical.Host = cloneHost(host)
@@ -214,6 +219,7 @@ func (handle RuntimeHandle) ApplyHostReport(host *Host, createdAt time.Time, per
 	canonical.PrevTransferOutSnapshot = 0
 	holder.revision = NextServerSnapshotRevision()
 	result.Applied = true
+	result.HostChanged = true
 	return result, nil
 }
 
@@ -503,6 +509,42 @@ func (s *Server) TransferSnapshotDelta() (inbound, outbound, snapshotIn, snapsho
 }
 
 func (s *Server) TransferDeltaAndAdvance() (inbound, outbound uint64, deltaIn, deltaOut uint64) {
+	advance := s.AdvanceTransferSnapshots()
+	return advance.In, advance.Out, advance.DeltaIn, advance.DeltaOut
+}
+
+// TransferAdvance is the result of AdvanceTransferSnapshots.
+type TransferAdvance struct {
+	In, Out           uint64 // the transfer snapshots now
+	PrevIn, PrevOut   uint64 // the transfer snapshots before
+	DeltaIn, DeltaOut uint64
+}
+
+// RevertTransferAdvance undoes an advance whose traffic could not be recorded,
+// so that the next record includes it. Nothing happens if the snapshots have
+// changed since (for example after an Agent restart).
+func (s *Server) RevertTransferAdvance(advance TransferAdvance) bool {
+	holder := s.RuntimeHandle().holder
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	if holder.prevIn != advance.In || holder.prevOut != advance.Out {
+		return false
+	}
+	if advance.PrevIn == advance.In && advance.PrevOut == advance.Out {
+		return true
+	}
+	holder.prevIn, holder.prevOut = advance.PrevIn, advance.PrevOut
+	if holder.canonical != nil {
+		holder.canonical.PrevTransferInSnapshot = advance.PrevIn
+		holder.canonical.PrevTransferOutSnapshot = advance.PrevOut
+	}
+	holder.revision = NextServerSnapshotRevision()
+	return true
+}
+
+// AdvanceTransferSnapshots returns the traffic since the transfer snapshots
+// and moves them to the current totals.
+func (s *Server) AdvanceTransferSnapshots() (advance TransferAdvance) {
 	runtimeHolderInitMu.Lock()
 	holder := s.runtime.Load()
 	if holder == nil {
@@ -513,11 +555,11 @@ func (s *Server) TransferDeltaAndAdvance() (inbound, outbound uint64, deltaIn, d
 	holder.mu.Lock()
 	defer holder.mu.Unlock()
 	if holder.canonical != s || holder.state == nil {
-		return 0, 0, 0, 0
+		return TransferAdvance{}
 	}
-	inbound, outbound = holder.state.NetInTransfer, holder.state.NetOutTransfer
-	deltaIn = inbound - min(inbound, holder.prevIn)
-	deltaOut = outbound - min(outbound, holder.prevOut)
+	inbound, outbound := holder.state.NetInTransfer, holder.state.NetOutTransfer
+	advance = TransferAdvance{In: inbound, Out: outbound, PrevIn: holder.prevIn, PrevOut: holder.prevOut,
+		DeltaIn: inbound - min(inbound, holder.prevIn), DeltaOut: outbound - min(outbound, holder.prevOut)}
 	if holder.prevIn != inbound || holder.prevOut != outbound {
 		holder.revision = NextServerSnapshotRevision()
 	}
