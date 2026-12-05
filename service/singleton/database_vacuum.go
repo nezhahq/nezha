@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"time"
@@ -189,7 +188,7 @@ func RunPendingVacuum() {
 
 	if m, err := readVacuumMarker(running); err == nil || !errors.Is(err, os.ErrNotExist) {
 		m.Job.State = model.HistoryCleanupFailed
-		m.Job.Error = "the previous compaction did not finish: the dashboard stopped during VACUUM"
+		m.Job.Error = jobStepUnfinishedRun
 		finishVacuumOnStart(result, running, m)
 	}
 	if _, err := os.Stat(pending); err == nil {
@@ -210,19 +209,28 @@ func RunPendingVacuum() {
 }
 
 func runVacuumOnStart(running string) vacuumMarker {
-	m, err := readVacuumMarker(running)
-	if err != nil {
+	// As failMaintenanceJob: the error goes to the log, the job (kept in
+	// the result marker and answered to the admin page) names the step.
+	var m vacuumMarker
+	fail := func(step string, err error) vacuumMarker {
+		log.Printf("NEZHA>> database compaction failed: %s: %v", step, err)
 		m.Job.State = model.HistoryCleanupFailed
-		m.Job.Error = fmt.Sprintf("the compaction request could not be read: %v", err)
+		m.Job.Error = historyJobError(m.Job, step)
 		return m
+	}
+	var err error
+	m, err = readVacuumMarker(running)
+	if err != nil {
+		// The request is lost: report it as a compaction alone, without a
+		// row count it no longer knows.
+		m.Job.CompactOnly = true
+		return fail(jobStepReadRequest, err)
 	}
 	ctx := context.Background()
 	st, err := readDBFileStats(ctx)
 	switch {
 	case err != nil:
-		m.Job.State = model.HistoryCleanupFailed
-		log.Printf("NEZHA>> pending database compaction: %v", err)
-		m.Job.Error = historyJobError(m.Job.DeletedRows, "reading the database statistics failed")
+		return fail(jobStepReadStats, err)
 	case !vacuumHasSpace(st):
 		m.Job.State = model.HistoryCleanupSucceeded
 		m.Job.VacuumSkipped = model.HistoryVacuumInsufficientDisk
@@ -230,11 +238,7 @@ func runVacuumOnStart(running string) vacuumMarker {
 		log.Println("NEZHA>> Compacting the database before the dashboard starts (VACUUM)...")
 		started := time.Now()
 		if err := execVacuum(ctx); err != nil {
-			m.Job.State = model.HistoryCleanupFailed
-			// SQLite's error text only goes to the log, as for an online
-			// compaction (see runHistoryCleanup).
-			log.Printf("NEZHA>> database compaction while restarting failed: %v", err)
-			m.Job.Error = historyJobError(m.Job.DeletedRows, "VACUUM failed")
+			m = fail(jobStepVacuum, err)
 		} else {
 			m.Job.State = model.HistoryCleanupSucceeded
 			log.Printf("NEZHA>> Database compacted in %s", time.Since(started).Round(time.Millisecond))

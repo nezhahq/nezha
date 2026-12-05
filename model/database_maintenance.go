@@ -164,7 +164,9 @@ type HistoryCleanupJob struct {
 	VacuumSkipped string `json:"vacuum_skipped"`
 	StartedAt     string `json:"started_at"`
 	FinishedAt    string `json:"finished_at"`
-	Error         string `json:"error"`
+	// Error names the failed step of a failed job (and the rows a cleanup
+	// had already deleted); the error itself is only in the dashboard log.
+	Error string `json:"error"`
 }
 
 type HistoryCleanupRequest struct {
