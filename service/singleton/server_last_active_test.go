@@ -104,3 +104,38 @@ func TestPersistedLastActiveUsesIndex(t *testing.T) {
 	require.Contains(t, plan, "idx_online_sessions_server_started", plan)
 	require.False(t, strings.Contains(plan, "SCAN") || strings.Contains(plan, "TEMP B-TREE"), plan)
 }
+
+// An Agent disconnects shortly before the dashboard restarts and has not
+// reported since. The restored time is the persisted one (not the later
+// disconnect time) and not ahead of the clock, so clients judging online by
+// now-last_active <= OnlineActiveWindow stop showing the server online no
+// later than they would have without the restart; Reporting is false, so the
+// dashboard's own online checks see it offline at once. Its first report after
+// the restart replaces the time and makes it reporting again.
+func TestRecentDisconnectBeforeRestart(t *testing.T) {
+	setupOnlineHistoryTestDB(t)
+	restoreServerLookups(t)
+	now := time.Now().Truncate(time.Second)
+	persisted := now.Add(-15 * time.Second)
+	disconnected := now.Add(-10 * time.Second)
+	require.NoError(t, DB.Create(&model.OnlineSession{ServerID: 1, StartedAt: now.Add(-time.Hour), LastActiveAt: persisted, EndedAt: disconnected}).Error)
+
+	sc := NewServerClass()
+	s, ok := sc.Get(1)
+	require.True(t, ok)
+	runtime := s.RuntimeSnapshot()
+	require.True(t, runtime.LastActive.Equal(persisted), "got %v, want %v", runtime.LastActive, persisted)
+	require.False(t, runtime.LastActive.After(time.Now()))
+	require.False(t, runtime.Reporting)
+	// Clients see it offline once the window after the persisted time ends,
+	// before the window after the actual disconnect would have ended.
+	require.True(t, runtime.LastActive.Add(model.OnlineActiveWindow).Before(disconnected.Add(model.OnlineActiveWindow)))
+
+	lease := s.AttachStateStream(&fakeStateStream{})
+	require.False(t, s.RuntimeSnapshot().Reporting)
+	reported := time.Now()
+	require.True(t, lease.UpdateState(&model.HostState{}, reported))
+	runtime = s.RuntimeSnapshot()
+	require.True(t, runtime.Reporting)
+	require.True(t, runtime.LastActive.Equal(reported))
+}
