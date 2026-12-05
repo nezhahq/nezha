@@ -191,3 +191,64 @@ func TestApplyHoldsDatabaseLockFromPreRestoreBackup(t *testing.T) {
 	require.True(t, heldDuringSnapshot)
 	require.False(t, lock.TryLock())
 }
+
+// The snapshot runs under the shared database lock: its read transaction and
+// a cleanup rewriting the same SQLite file would otherwise meet SQLite's busy
+// timeout, and one of the two would fail with "database is locked".
+func TestBackupSnapshotHoldsDatabaseLock(t *testing.T) {
+	e := newTestEnv(t)
+	e.configure()
+	var lock sync.Mutex
+	e.m.opts.DatabaseLock = &lock
+	snapshot := e.m.opts.Snapshot
+	var heldDuringSnapshot bool
+	e.m.opts.Snapshot = func(ctx context.Context, dst string) error {
+		heldDuringSnapshot = !lock.TryLock()
+		if !heldDuringSnapshot {
+			lock.Unlock()
+		}
+		return snapshot(ctx, dst)
+	}
+
+	e.backup(TriggerManual)
+	assert.True(t, heldDuringSnapshot, "a cleanup could start while the snapshot was read")
+	// Released before the upload: a slow transfer must not keep the periodic
+	// maintenance and the automatic cleanup out for minutes.
+	assert.True(t, lock.TryLock(), "the database lock outlived the snapshot")
+	lock.Unlock()
+}
+
+// A backup started while a cleanup holds the lock waits for it instead of
+// failing, and takes the snapshot once the cleanup is done.
+func TestBackupWaitsForDatabaseLock(t *testing.T) {
+	e := newTestEnv(t)
+	e.configure()
+	var lock sync.Mutex
+	e.m.opts.DatabaseLock = &lock
+	snapshot := e.m.opts.Snapshot
+	started := make(chan struct{}, 1)
+	e.m.opts.Snapshot = func(ctx context.Context, dst string) error {
+		started <- struct{}{}
+		return snapshot(ctx, dst)
+	}
+
+	lock.Lock()
+	_, err := e.m.StartBackup(TriggerSchedule, Actor{System: true})
+	require.NoError(t, err)
+	select {
+	case <-started:
+		t.Fatal("the snapshot ran while a cleanup held the database lock")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	lock.Unlock()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the backup did not take its snapshot after the lock was released")
+	}
+	e.m.op.Lock() // released when the background backup finished
+	e.m.op.Unlock()
+	assert.True(t, lock.TryLock(), "the finished backup still holds the database lock")
+	lock.Unlock()
+}
