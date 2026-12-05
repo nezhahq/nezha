@@ -13,8 +13,12 @@ import (
 // That the wired functions really classify per channel is pinned end to end
 // by the controller package's real-classifier NAT flow test.
 func TestWireNATDashboardCredentialGate(t *testing.T) {
+	// The gate is process-wide and this test leaves it wired, so start from
+	// the unwired state explicitly; otherwise a repeated run (-count>1) would
+	// find the previous run's wiring.
+	rpc.SetNATDashboardCredentialGate(nil)
 	if rpc.NATDashboardCredentialGateWired() {
-		t.Fatal("NAT dashboard credential gate already wired before the test")
+		t.Fatal("NAT dashboard credential gate still wired after reset")
 	}
 
 	wireNATDashboardCredentialGate()
