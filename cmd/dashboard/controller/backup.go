@@ -73,6 +73,7 @@ func localizeBackupError(err error) error {
 	}
 	var locked *backup.LockedError
 	var storageErr *s3store.Error
+	var spaceErr *backup.SpaceError
 	switch {
 	case errors.As(err, &locked):
 		return l.ErrorT("%s: this setting is managed by an environment variable", locked.Field)
@@ -92,9 +93,13 @@ func localizeBackupError(err error) error {
 	case errors.Is(err, backup.ErrInvalidRetention):
 		return l.ErrorT("retention must be between 1 and %d", backup.MaxRetention)
 	case errors.Is(err, backup.ErrTooLarge) && singleton.BackupShared != nil:
-		return l.ErrorT("backup file exceeds the size limit (%d MiB)", singleton.BackupShared.MaxBackupBytes()>>20)
+		return fmt.Errorf("%w; %w",
+			l.ErrorT("backup file exceeds the size limit (%d MiB)", singleton.BackupShared.MaxBackupBytes()>>20),
+			l.ErrorT("set the environment variable %s to raise the limit", backup.EnvMaxSizeMB))
 	case errors.Is(err, backup.ErrTooLarge):
 		return l.ErrorT("backup file exceeds the size limit")
+	case errors.As(err, &spaceErr):
+		return l.ErrorT("not enough free disk space in the data directory: %d MiB needed, %d MiB free", spaceErr.Need>>20, spaceErr.Free>>20)
 	}
 	for _, m := range []struct {
 		target error
@@ -104,6 +109,7 @@ func localizeBackupError(err error) error {
 		{backup.ErrStorageMissing, func() error { return l.ErrorT("backup storage is not configured") }},
 		{backup.ErrBusy, func() error { return l.ErrorT("another backup or restore operation is in progress") }},
 		{backup.ErrRestarting, func() error { return l.ErrorT("the dashboard is restarting to apply a restore") }},
+		{backup.ErrDatabaseBusy, func() error { return l.ErrorT("another database cleanup or maintenance is in progress") }},
 		{backup.ErrInvalidName, func() error { return l.ErrorT("invalid backup name") }},
 		{backup.ErrPasswordSet, func() error { return l.ErrorT("backup password is already set; change or reset it instead") }},
 		{backup.ErrPasswordNotSet, func() error { return l.ErrorT("backup password is not set") }},
@@ -511,6 +517,13 @@ func prepareRestore(c *gin.Context) (*RestorePrepareResponse, error) {
 	}
 	req := backup.PrepareRequest{Actor: backupActor(c)}
 	if strings.HasPrefix(c.ContentType(), "multipart/") {
+		// One upload is received and checked at a time, so concurrent
+		// uploads cannot together use up the space kept free.
+		release, err := m.AcquireUpload()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		if err := readRestoreUpload(c, m, &req); err != nil {
 			if req.UploadPath != "" {
 				_ = os.Remove(req.UploadPath)
@@ -528,6 +541,13 @@ func prepareRestore(c *gin.Context) (*RestorePrepareResponse, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Failed checks carry their cause; translate it like any other error.
+	// The check code stays as it is.
+	for i := range res.Checks {
+		if e := res.Checks[i].Err; e != nil {
+			res.Checks[i].Message = localizeBackupError(e).Error()
+		}
+	}
 	requires, err := restoreRequirements(c)
 	if err != nil {
 		return nil, err
@@ -539,6 +559,13 @@ func prepareRestore(c *gin.Context) (*RestorePrepareResponse, error) {
 // readRestoreUpload streams the multipart upload to a temporary file below
 // the data directory, without buffering it in memory.
 func readRestoreUpload(c *gin.Context, m *backup.Manager, req *backup.PrepareRequest) error {
+	// The body is the backup file plus the multipart framing; refuse it
+	// before streaming anything when the data directory cannot hold it.
+	if n := c.Request.ContentLength; n > 0 {
+		if err := m.EnsureSpace(min(n, m.MaxBackupBytes())); err != nil {
+			return err
+		}
+	}
 	mr, err := c.Request.MultipartReader()
 	if err != nil {
 		return err
@@ -556,21 +583,11 @@ func readRestoreUpload(c *gin.Context, m *backup.Manager, req *backup.PrepareReq
 			if req.UploadPath != "" {
 				return errUploadMultiple
 			}
-			f, err := m.UploadTempFile()
+			path, err := m.SaveUpload(part, c.Request.ContentLength)
 			if err != nil {
 				return err
 			}
-			req.UploadPath = f.Name()
-			n, err := io.Copy(f, io.LimitReader(part, m.MaxBackupBytes()+1))
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err != nil {
-				return err
-			}
-			if n > m.MaxBackupBytes() {
-				return backup.ErrTooLarge
-			}
+			req.UploadPath = path
 		case "password", "recovery_key", "name", "sha256":
 			v, err := io.ReadAll(io.LimitReader(part, 4096))
 			if err != nil {

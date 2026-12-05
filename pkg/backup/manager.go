@@ -34,8 +34,8 @@ const (
 
 const (
 	// DefaultMaxBackupBytes caps a downloaded or uploaded backup file and the
-	// size of its decrypted payload.
-	DefaultMaxBackupBytes int64 = 256 << 20
+	// size of its decrypted payload unless EnvMaxSizeMB sets another limit.
+	DefaultMaxBackupBytes int64 = 1 << 30
 	// PreRestoreKeep is how many pre-restore backups retention keeps.
 	PreRestoreKeep = 3
 	// ResetConfirmWord must be sent to reset the backup password.
@@ -51,6 +51,7 @@ var (
 	ErrNotConfigured     = errors.New("backup storage and password must be configured first")
 	ErrStorageMissing    = errors.New("backup storage is not configured")
 	ErrBusy              = errors.New("another backup or restore operation is in progress")
+	ErrDatabaseBusy      = errors.New("another database cleanup or maintenance is in progress")
 	ErrRestarting        = errors.New("the dashboard is restarting to apply a restore")
 	ErrInvalidName       = errors.New("invalid backup name")
 	ErrPasswordSet       = errors.New("backup password is already set; change or reset it instead")
@@ -78,7 +79,15 @@ type Options struct {
 	// DataDir is the directory of the database file. Temporary files,
 	// staged restores, restore results and the audit log live here, so a
 	// Docker deployment that only mounts the data directory needs nothing new.
-	DataDir      string
+	DataDir string
+	// DatabasePath is the live database file. When set, a backup first
+	// checks that the data directory has room for its snapshot and file.
+	DatabasePath string
+	// DatabaseSize returns the logical size of the live database as SQLite
+	// sees it (page_count * page_size), which includes the pages committed
+	// to a write-ahead log but not yet copied into DatabasePath. When it is
+	// nil or fails, the size of DatabasePath plus its -wal file is used.
+	DatabaseSize func(ctx context.Context) (int64, error)
 	ConfigPath   string
 	SettingsPath string
 	Version      string
@@ -98,6 +107,20 @@ type Options struct {
 	AllowLoopbackHTTP bool
 	// RetryDelay is the base delay between upload attempts.
 	RetryDelay time.Duration
+	// DiskFree returns the bytes available on the file system of a
+	// directory (tests replace it).
+	DiskFree func(dir string) (int64, error)
+	// DatabaseLock, when set, is shared with other operations that rewrite
+	// the database (cleanup, VACUUM). Apply takes it with TryLock before the
+	// pre-restore backup and keeps it through the restart, so none of them
+	// runs while a restore is applied, and a restore is refused while one runs.
+	DatabaseLock TryLocker
+}
+
+// TryLocker is implemented by *sync.Mutex.
+type TryLocker interface {
+	TryLock() bool
+	Unlock()
 }
 
 // Manager runs backups and restores.
@@ -119,6 +142,8 @@ type Manager struct {
 	listCache []BackupInfo
 	listAt    time.Time
 	statCache map[string]ObjectInfo
+
+	uploadMu sync.Mutex // one uploaded backup received and checked at a time
 
 	restoreMu sync.Mutex
 	stage     *restoreStage
@@ -147,6 +172,9 @@ func NewManager(opts Options) (*Manager, error) {
 	}
 	if opts.MaxBackupBytes <= 0 {
 		opts.MaxBackupBytes = DefaultMaxBackupBytes
+	}
+	if opts.DiskFree == nil {
+		opts.DiskFree = DiskFree
 	}
 	if opts.RetryDelay <= 0 {
 		opts.RetryDelay = 2 * time.Second
@@ -741,6 +769,32 @@ func (m *Manager) StartBackup(trigger Trigger, actor Actor) (BackupInfo, error) 
 	return job, nil
 }
 
+// databaseSize bounds the size of a snapshot of the live database. VACUUM
+// INTO copies the committed database, so in WAL mode it also holds the pages
+// still in the -wal file: the main file alone can be much smaller. Without
+// DatabaseSize, the main file plus the whole -wal file is an upper bound.
+func (m *Manager) databaseSize(ctx context.Context) (int64, bool) {
+	if m.opts.DatabaseSize != nil {
+		size, err := m.opts.DatabaseSize(ctx)
+		if err == nil {
+			return size, true
+		}
+		log.Printf("NEZHA>> backup: cannot read the database size, using the file sizes: %v", err)
+	}
+	if m.opts.DatabasePath == "" {
+		return 0, false
+	}
+	st, err := os.Stat(m.opts.DatabasePath)
+	if err != nil {
+		return 0, false
+	}
+	size := st.Size()
+	if wal, err := os.Stat(m.opts.DatabasePath + "-wal"); err == nil {
+		size += wal.Size()
+	}
+	return size, true
+}
+
 // runBackup takes the snapshot, encrypts it and uploads it. The caller holds m.op.
 func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (BackupInfo, error) {
 	created, trigger, _ := ParseName(name)
@@ -750,6 +804,13 @@ func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (Backu
 	}
 	if s.Encryption == nil {
 		return BackupInfo{}, ErrPasswordNotSet
+	}
+	// The snapshot and the encrypted file (at most as large as the
+	// snapshot, it is compressed) live next to the database until uploaded.
+	if size, ok := m.databaseSize(ctx); ok {
+		if err := m.EnsureSpace(2 * size); err != nil {
+			return BackupInfo{}, err
+		}
 	}
 	tmp := filepath.Join(m.opts.DataDir, tmpDirName, name)
 	if err := os.MkdirAll(tmp, 0700); err != nil {
@@ -802,7 +863,7 @@ func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (Backu
 		AuthKeyID: authKeyID(s.authKey()),
 	}
 	outPath := filepath.Join(tmp, name+FileExt)
-	sum, size, unpacked, err := writeBackupFile(outPath, header, s.Encryption.Recipient, manifest, sources, s.authKey())
+	sum, size, unpacked, err := writeBackupFile(outPath, header, s.Encryption.Recipient, manifest, sources, s.authKey(), m.EnsureSpace)
 	if err != nil {
 		return BackupInfo{}, err
 	}
@@ -827,18 +888,22 @@ func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (Backu
 // tooLarge is the error of a backup that would exceed the size limit shared
 // by backup, download, upload and restore.
 func (m *Manager) tooLarge(n int64) error {
-	return fmt.Errorf("%w: %d bytes, the limit is %d bytes", ErrTooLarge, n, m.opts.MaxBackupBytes)
+	return tooLargeError(n, m.opts.MaxBackupBytes)
+}
+
+func tooLargeError(n, limit int64) error {
+	return fmt.Errorf("%w: %d bytes, the limit is %d MiB (%s)", ErrTooLarge, n, limit>>20, EnvMaxSizeMB)
 }
 
 // writeBackupFile returns the checksum and size of the file and the
 // unpacked size of its payload.
-func writeBackupFile(path string, h Header, recipient string, manifest *Manifest, sources map[string]string, authKey []byte) (string, int64, int64, error) {
+func writeBackupFile(path string, h Header, recipient string, manifest *Manifest, sources map[string]string, authKey []byte, space func(int64) error) (string, int64, int64, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 -- dashboard temp dir
 	if err != nil {
 		return "", 0, 0, err
 	}
 	var unpacked int64
-	hw := newHashingWriter(f)
+	hw := newHashingWriter(guardSpace(f, space, 0))
 	w, err := encryptTo(hw, h, recipient)
 	if err == nil {
 		unpacked, err = writePayload(w, manifest, sources, authKey)

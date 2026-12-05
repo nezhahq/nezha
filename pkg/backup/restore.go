@@ -64,6 +64,8 @@ type Check struct {
 	Code    string `json:"code" enums:"checksum,decrypt,payload,origin,version,database_integrity,admin_user"`
 	OK      bool   `json:"ok"`
 	Message string `json:"message,omitempty"`
+	// Err is the cause of a failed check, for callers that translate it.
+	Err error `json:"-" swaggerignore:"true"`
 }
 
 // Warning is something the administrator must know before applying a
@@ -270,7 +272,7 @@ func (m *Manager) prepare(ctx context.Context, req PrepareRequest) (*PrepareResu
 			return nil, nil, err
 		}
 		if size > m.opts.MaxBackupBytes {
-			return nil, nil, ErrTooLarge
+			return nil, nil, tooLargeError(size, m.opts.MaxBackupBytes)
 		}
 		res.SHA256 = sum
 	} else {
@@ -313,7 +315,7 @@ func (m *Manager) prepare(ctx context.Context, req PrepareRequest) (*PrepareResu
 	}
 
 	fail := func(code string, err error) (*PrepareResult, *restoreStage, error) {
-		res.Checks = append(res.Checks, Check{Code: code, OK: false, Message: err.Error()})
+		res.Checks = append(res.Checks, Check{Code: code, OK: false, Message: err.Error(), Err: err})
 		return res, nil, nil
 	}
 	payload, err := decryptPayload(f, identity)
@@ -325,7 +327,7 @@ func (m *Manager) prepare(ctx context.Context, req PrepareRequest) (*PrepareResu
 	if err := os.Mkdir(filesDir, 0700); err != nil {
 		return nil, nil, err
 	}
-	ex, err := extractPayload(payload, filesDir, m.opts.MaxBackupBytes)
+	ex, err := extractPayload(payload, filesDir, m.opts.MaxBackupBytes, m.EnsureSpace)
 	if err == nil {
 		// Drain the rest so a truncated or modified tail fails authentication.
 		if _, cerr := io.Copy(io.Discard, payload); cerr != nil {
@@ -452,13 +454,16 @@ func (m *Manager) download(ctx context.Context, s Settings, name, dst string) (s
 	}
 	defer rc.Close()
 	if info.Size > m.opts.MaxBackupBytes {
-		return "", ErrTooLarge
+		return "", tooLargeError(info.Size, m.opts.MaxBackupBytes)
+	}
+	if err := m.EnsureSpace(info.Size); err != nil {
+		return "", err
 	}
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 -- staging dir
 	if err != nil {
 		return "", err
 	}
-	hw := newHashingWriter(f)
+	hw := newHashingWriter(guardSpace(f, m.EnsureSpace, info.Size))
 	_, err = io.Copy(hw, io.LimitReader(rc, m.opts.MaxBackupBytes+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -467,7 +472,7 @@ func (m *Manager) download(ctx context.Context, s Settings, name, dst string) (s
 		return "", err
 	}
 	if hw.n > m.opts.MaxBackupBytes {
-		return "", ErrTooLarge
+		return "", tooLargeError(hw.n, m.opts.MaxBackupBytes)
 	}
 	return hw.sum(), nil
 }
@@ -585,6 +590,18 @@ func (m *Manager) Apply(ctx context.Context, req ApplyRequest) error {
 		return ErrBusy
 	}
 	defer m.op.Unlock()
+	applied := false
+	if lock := m.opts.DatabaseLock; lock != nil {
+		if !lock.TryLock() {
+			return ErrDatabaseBusy
+		}
+		// Kept once the restore is recorded: the process restarts.
+		defer func() {
+			if !applied {
+				lock.Unlock()
+			}
+		}()
+	}
 	stage, s, err := m.takeStageForApply(req)
 	if err != nil {
 		return err
@@ -627,6 +644,7 @@ func (m *Manager) Apply(ctx context.Context, req ApplyRequest) error {
 		return err
 	}
 	m.restarting = true
+	applied = true
 	m.audit.record(auditEntry{Action: "restore_apply", Actor: req.Actor, Name: stage.name, SHA256: stage.sha256, Result: "ok"})
 	if m.opts.Restart != nil {
 		time.AfterFunc(defaultApplyRestartWait, m.opts.Restart)
