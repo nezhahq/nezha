@@ -39,9 +39,13 @@ func NewServerClass() *ServerClass {
 	var servers []model.Server
 	now := time.Now()
 	DB.Find(&servers)
+	snapshots := loadServerSnapshots()
 	for i := range servers {
 		innerS := &servers[i]
 		innerS.LastActive = persistedLastActive(innerS.ID, now)
+		if row, ok := snapshots[innerS.ID]; ok {
+			restoreServerSnapshot(innerS, row)
+		}
 		model.InitServer(innerS)
 		sc.list[innerS.ID] = innerS
 		sc.uuidToID[innerS.UUID] = innerS.ID
@@ -198,6 +202,7 @@ func (c *ServerClass) Delete(idList []uint64) {
 	c.listMu.Unlock()
 
 	c.sortList()
+	ServerSnapshotShared.Forget(idList)
 }
 
 // setUserID updates in-memory ownership under the server lifecycle lock so a

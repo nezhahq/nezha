@@ -1,0 +1,216 @@
+package singleton
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/nezhahq/nezha/model"
+)
+
+func setupServerSnapshotTest(t *testing.T) {
+	t.Helper()
+	setupOnlineHistoryTestDB(t)
+	restoreServerLookups(t)
+	require.NoError(t, DB.AutoMigrate(&model.ServerSnapshot{}, &model.Transfer{}))
+	previousServers, previousWriter := ServerShared, ServerSnapshotShared
+	ServerSnapshotShared = NewServerSnapshotWriter()
+	t.Cleanup(func() { ServerShared, ServerSnapshotShared = previousServers, previousWriter })
+}
+
+// restartDashboard loads the servers again the way a dashboard start does.
+func restartDashboard(t *testing.T) *model.Server {
+	t.Helper()
+	ServerShared = NewServerClass()
+	ServerSnapshotShared = NewServerSnapshotWriter()
+	s, ok := ServerShared.Get(1)
+	require.True(t, ok)
+	return s
+}
+
+func reportHost(t *testing.T, s *model.Server, host model.Host) model.HostReportResult {
+	t.Helper()
+	result, err := s.RuntimeHandle().ApplyHostReport(&host, time.Now(), PersistHostRestart(s, &host))
+	require.NoError(t, err)
+	ServerSnapshotShared.MarkDirty(s.ID)
+	return result
+}
+
+// reportState reports a state. Out must be non-zero as well: the transfer
+// snapshots are only taken over from a report while one of them is zero.
+func reportState(t *testing.T, lease model.StateStreamLease, s *model.Server, state model.HostState) {
+	t.Helper()
+	at := time.Now()
+	require.True(t, lease.UpdateState(&state, at))
+	ServerSnapshotShared.ObserveState(s.ID, at)
+}
+
+func recordedTransfer(t *testing.T) (in, out uint64) {
+	t.Helper()
+	var sum struct{ In, Out uint64 }
+	require.NoError(t, DB.Model(&model.Transfer{}).Select("COALESCE(SUM(`in`), 0) AS `in`, COALESCE(SUM(`out`), 0) AS `out`").Where("server_id = ?", 1).Scan(&sum).Error)
+	return sum.In, sum.Out
+}
+
+func TestServerSnapshotRestoresLastKnownData(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	host := model.Host{Platform: "debian", PlatformVersion: "12", CPU: []string{"Example CPU"}, MemTotal: 8 << 30, DiskTotal: 64 << 30, Arch: "amd64", BootTime: 1000, Version: "1.2.3"}
+	reportHost(t, s, host)
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{CPU: 12.5, MemUsed: 2 << 30, DiskUsed: 10 << 30, Uptime: 3600, Load1: 0.5, NetInTransfer: 100, NetOutTransfer: 50})
+	s.GeoIP = &model.GeoIP{IP: model.IP{IPv4Addr: "192.0.2.1"}, CountryCode: "de"}
+	s.TouchSnapshot()
+	ServerSnapshotShared.MarkDirty(s.ID)
+	ServerSnapshotShared.Flush(false)
+
+	var row model.ServerSnapshot
+	require.NoError(t, DB.First(&row, "server_id = ?", 1).Error)
+	require.NotContains(t, row.Host+row.State+row.CountryCode, "192.0.2.1", "IP addresses are not persisted")
+
+	restored := restartDashboard(t)
+	runtime := restored.RuntimeSnapshot()
+	require.False(t, runtime.Reporting)
+	require.Equal(t, host, *runtime.Host)
+	require.Equal(t, 12.5, runtime.State.CPU)
+	require.Equal(t, uint64(3600), runtime.State.Uptime)
+	require.Equal(t, uint64(100), runtime.State.NetInTransfer)
+	require.Equal(t, "de", restored.GeoIP.CountryCode)
+	require.Empty(t, restored.GeoIP.IP.Join())
+	require.Equal(t, uint64(100), runtime.PrevTransferInSnapshot)
+	require.Equal(t, uint64(50), runtime.PrevTransferOutSnapshot)
+
+	// Back online with the same boot time: not treated as an Agent restart.
+	result := reportHost(t, restored, host)
+	require.True(t, result.Equal)
+	require.False(t, result.Restart)
+}
+
+// Traffic recorded before the restart is not recorded again, whether the
+// hourly record runs before the Agent comes back or after.
+func TestServerSnapshotDoesNotRecordTrafficTwice(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	host := model.Host{BootTime: 1000}
+	reportHost(t, s, host)
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 100, NetOutTransfer: 10})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 300, NetOutTransfer: 30})
+	RecordTransferHourlyUsage(s) // records 200/20 and the advanced snapshots
+	reportState(t, lease, s, model.HostState{NetInTransfer: 350, NetOutTransfer: 35})
+	ServerSnapshotShared.MarkDirty(s.ID) // e.g. the disconnect
+	ServerSnapshotShared.Flush(false)
+	in, out := recordedTransfer(t)
+	require.Equal(t, [2]uint64{200, 20}, [2]uint64{in, out})
+
+	// Abnormal exit: the hourly record runs before the Agent is back.
+	restored := restartDashboard(t)
+	RecordTransferHourlyUsage(restored)
+	in, out = recordedTransfer(t)
+	require.Equal(t, [2]uint64{250, 25}, [2]uint64{in, out}, "only the traffic not recorded yet")
+
+	reportHost(t, restored, host)
+	lease = restored.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, restored, model.HostState{NetInTransfer: 400, NetOutTransfer: 40})
+	RecordTransferHourlyUsage(restored)
+	in, out = recordedTransfer(t)
+	require.Equal(t, [2]uint64{300, 30}, [2]uint64{in, out}, "everything the Agent counted since the first report, once")
+}
+
+func TestServerSnapshotGracefulShutdown(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	reportHost(t, s, model.Host{BootTime: 1000})
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 100, NetOutTransfer: 10})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 180, NetOutTransfer: 18, Uptime: 42})
+	// What the graceful shutdown does.
+	RecordTransferHourlyUsage()
+	ServerSnapshotShared.Flush(true)
+
+	restored := restartDashboard(t)
+	require.Equal(t, uint64(42), restored.RuntimeSnapshot().State.Uptime)
+	RecordTransferHourlyUsage(restored)
+	in, _ := recordedTransfer(t)
+	require.Equal(t, uint64(80), in)
+}
+
+// The Agent restarts while the dashboard is down. Its traffic up to the last
+// snapshot is recorded once, even if the dashboard exits right after and
+// restarts again.
+func TestServerSnapshotAgentRestartedWhileDashboardWasDown(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	reportHost(t, s, model.Host{BootTime: 1000})
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 100, NetOutTransfer: 10})
+	reportState(t, lease, s, model.HostState{NetInTransfer: 300, NetOutTransfer: 30})
+	RecordTransferHourlyUsage(s)
+	reportState(t, lease, s, model.HostState{NetInTransfer: 350, NetOutTransfer: 35})
+	ServerSnapshotShared.MarkDirty(s.ID)
+	ServerSnapshotShared.Flush(false)
+
+	restored := restartDashboard(t)
+	result := reportHost(t, restored, model.Host{BootTime: 2000})
+	require.True(t, result.Restart)
+	in, _ := recordedTransfer(t)
+	require.Equal(t, uint64(250), in, "200 hourly + 50 up to the Agent restart")
+	require.Zero(t, restored.RuntimeSnapshot().PrevTransferInSnapshot)
+
+	// Abnormal exit before any later flush: the restart was persisted with
+	// the transfer, so it is not detected (and recorded) again.
+	again := restartDashboard(t)
+	require.Equal(t, uint64(2000), again.RuntimeSnapshot().Host.BootTime)
+	result = reportHost(t, again, model.Host{BootTime: 2000})
+	require.True(t, result.Equal)
+	RecordTransferHourlyUsage(again)
+	in, _ = recordedTransfer(t)
+	require.Equal(t, uint64(250), in)
+}
+
+// A snapshot read before a newer one was written never replaces it.
+func TestServerSnapshotKeepsTheNewerRevision(t *testing.T) {
+	setupServerSnapshotTest(t)
+	newer := model.ServerSnapshot{ServerID: 1, State: `{"uptime":2}`, Revision: 20, UpdatedAt: time.Now()}
+	older := model.ServerSnapshot{ServerID: 1, State: `{"uptime":1}`, Revision: 10, UpdatedAt: time.Now()}
+	require.NoError(t, upsertServerSnapshots(DB, []model.ServerSnapshot{newer}))
+	require.NoError(t, upsertServerSnapshots(DB, []model.ServerSnapshot{older}))
+	var row model.ServerSnapshot
+	require.NoError(t, DB.First(&row, "server_id = ?", 1).Error)
+	require.Equal(t, uint64(20), row.Revision)
+	require.Equal(t, `{"uptime":2}`, row.State)
+
+	// Revisions keep increasing after a restart.
+	restartDashboard(t)
+	require.Greater(t, model.NextServerSnapshotRevision(), uint64(20))
+}
+
+func TestServerSnapshotStateWritesAreThrottled(t *testing.T) {
+	w := NewServerSnapshotWriter()
+	start := time.Now()
+	w.ObserveState(1, start)
+	require.Contains(t, w.dirty, uint64(1))
+	delete(w.dirty, 1)
+	w.ObserveState(1, start.Add(ServerSnapshotStateInterval-time.Second))
+	require.NotContains(t, w.dirty, uint64(1))
+	w.ObserveState(1, start.Add(ServerSnapshotStateInterval))
+	require.Contains(t, w.dirty, uint64(1))
+}
+
+func TestServerSnapshotsOfDeletedServersAreRemoved(t *testing.T) {
+	setupServerSnapshotTest(t)
+	require.NoError(t, upsertServerSnapshots(DB, []model.ServerSnapshot{
+		{ServerID: 1, Revision: 1, UpdatedAt: time.Now()},
+		{ServerID: 2, Revision: 2, UpdatedAt: time.Now()},
+		{ServerID: 3, Revision: 3, UpdatedAt: time.Now()},
+	}))
+	DeleteServerSnapshots([]uint64{2})
+	var count int64
+	require.NoError(t, DB.Model(&model.ServerSnapshot{}).Where("server_id = ?", 2).Count(&count).Error)
+	require.Zero(t, count)
+	PruneServerSnapshots() // server 3 does not exist
+	var ids []uint64
+	require.NoError(t, DB.Model(&model.ServerSnapshot{}).Pluck("server_id", &ids).Error)
+	require.Equal(t, []uint64{1}, ids)
+}

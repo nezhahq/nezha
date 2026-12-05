@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"log"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,27 @@ import (
 
 var runtimeHolderInitMu sync.Mutex
 var nextServerReportSequence atomic.Uint64
+
+// nextServerSnapshotRevision orders the persisted runtime snapshots of
+// servers (see ServerSnapshot). It is seeded from the stored snapshots on
+// startup so revisions keep increasing across dashboard restarts.
+var nextServerSnapshotRevision atomic.Uint64
+
+// SeedServerSnapshotRevision makes later revisions greater than revision.
+func SeedServerSnapshotRevision(revision uint64) {
+	for {
+		current := nextServerSnapshotRevision.Load()
+		if current >= revision || nextServerSnapshotRevision.CompareAndSwap(current, revision) {
+			return
+		}
+	}
+}
+
+// NextServerSnapshotRevision returns a revision greater than every revision
+// handed out or seeded before.
+func NextServerSnapshotRevision() uint64 {
+	return nextServerSnapshotRevision.Add(1)
+}
 
 type Server struct {
 	Common
@@ -97,6 +119,9 @@ type serverRuntimeHolder struct {
 	reportSequence uint64
 	prevIn         uint64
 	prevOut        uint64
+	// revision changes whenever host, state or the transfer snapshots change,
+	// so a persisted snapshot taken earlier never overwrites a later one.
+	revision uint64
 }
 
 type StateStreamLease struct {
@@ -149,6 +174,7 @@ func (handle RuntimeHandle) ApplyHostReport(host *Host, createdAt time.Time, per
 	if holder.host == nil {
 		holder.host = cloneHost(host)
 		canonical.Host = cloneHost(host)
+		holder.revision = NextServerSnapshotRevision()
 		result.Applied = true
 		result.Initial = true
 		return result, nil
@@ -158,6 +184,9 @@ func (handle RuntimeHandle) ApplyHostReport(host *Host, createdAt time.Time, per
 		return result, nil
 	}
 	if host.BootTime == holder.host.BootTime {
+		if !reflect.DeepEqual(holder.host, host) {
+			holder.revision = NextServerSnapshotRevision()
+		}
 		holder.host = cloneHost(host)
 		canonical.Host = cloneHost(host)
 		result.Applied = true
@@ -183,6 +212,7 @@ func (handle RuntimeHandle) ApplyHostReport(host *Host, createdAt time.Time, per
 	canonical.LastActive = time.Time{}
 	canonical.PrevTransferInSnapshot = 0
 	canonical.PrevTransferOutSnapshot = 0
+	holder.revision = NextServerSnapshotRevision()
 	result.Applied = true
 	return result, nil
 }
@@ -221,6 +251,7 @@ func (lease StateStreamLease) updateState(receiver *Server, state *HostState, la
 	// Published together with the state it identifies: a snapshot taken during
 	// the side effect must not pair this report with its predecessor's sequence.
 	lease.holder.reportSequence = nextServerReportSequence.Add(1)
+	lease.holder.revision = NextServerSnapshotRevision()
 	lease.holder.mu.Unlock()
 	if sideEffect != nil {
 		if err := sideEffect(); err != nil {
@@ -409,6 +440,9 @@ type RuntimeSnapshot struct {
 	ReportSequence          uint64
 	PrevTransferInSnapshot  uint64
 	PrevTransferOutSnapshot uint64
+	// Revision orders persisted snapshots of this runtime state; it is zero
+	// until host, state or transfer snapshots change after startup.
+	Revision uint64
 }
 
 func (s *Server) RuntimeSnapshot() RuntimeSnapshot {
@@ -433,7 +467,7 @@ func (s *Server) RuntimeSnapshot() RuntimeSnapshot {
 			holder.host = cloneHost(s.Host)
 		}
 	}
-	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, Reporting: holder.reporting, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut}
+	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, Reporting: holder.reporting, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut, Revision: holder.revision}
 }
 
 func (s *Server) SetTransferSnapshots(inbound, outbound uint64) bool {
@@ -451,6 +485,7 @@ func (s *Server) SetTransferSnapshots(inbound, outbound uint64) bool {
 	}
 	holder.prevIn = inbound
 	holder.prevOut = outbound
+	holder.revision = NextServerSnapshotRevision()
 	if holder.canonical != nil {
 		holder.canonical.PrevTransferInSnapshot = inbound
 		holder.canonical.PrevTransferOutSnapshot = outbound
@@ -483,6 +518,9 @@ func (s *Server) TransferDeltaAndAdvance() (inbound, outbound uint64, deltaIn, d
 	inbound, outbound = holder.state.NetInTransfer, holder.state.NetOutTransfer
 	deltaIn = inbound - min(inbound, holder.prevIn)
 	deltaOut = outbound - min(outbound, holder.prevOut)
+	if holder.prevIn != inbound || holder.prevOut != outbound {
+		holder.revision = NextServerSnapshotRevision()
+	}
 	holder.prevIn, holder.prevOut = inbound, outbound
 	if holder.canonical != nil {
 		holder.canonical.PrevTransferInSnapshot = inbound
@@ -525,6 +563,7 @@ func (s *Server) SetHost(host *Host) bool {
 		return false
 	}
 	holder.host = cloneHost(host)
+	holder.revision = NextServerSnapshotRevision()
 	if holder.canonical != nil {
 		holder.canonical.Host = cloneHost(host)
 	}
@@ -532,20 +571,38 @@ func (s *Server) SetHost(host *Host) bool {
 	return true
 }
 
+// TouchSnapshot marks a change persisted with the runtime snapshot that is not
+// kept in the runtime holder, such as the country code.
+func (s *Server) TouchSnapshot() {
+	holder := s.RuntimeHandle().holder
+	holder.mu.Lock()
+	holder.revision = NextServerSnapshotRevision()
+	holder.mu.Unlock()
+}
+
 // ErrTaskStreamOffline is returned by SendTask when the agent has no
 // published RequestTask stream. Defined here (rather than in service/rpc)
 // so model-layer callers can branch on it without an import cycle.
 var ErrTaskStreamOffline = errors.New("agent task stream offline")
 
+// InitServer prepares a loaded or newly registered server. Host, State, GeoIP
+// and the transfer snapshots may already be restored from a persisted
+// ServerSnapshot; they are kept then.
 func InitServer(s *Server) {
-	s.Host = &Host{}
-	s.State = &HostState{}
-	s.GeoIP = &GeoIP{}
+	if s.Host == nil {
+		s.Host = &Host{}
+	}
+	if s.State == nil {
+		s.State = &HostState{}
+	}
+	if s.GeoIP == nil {
+		s.GeoIP = &GeoIP{}
+	}
 	s.ConfigCache = make(chan any, 1)
 	// LastActive may be restored from persisted online sessions on startup; it
 	// is shown as the last report time but Reporting stays false until the
 	// Agent reports again.
-	s.runtime.Store(&serverRuntimeHolder{canonical: s, state: cloneHostState(s.State), host: cloneHost(s.Host), lastActive: s.LastActive})
+	s.runtime.Store(&serverRuntimeHolder{canonical: s, state: cloneHostState(s.State), host: cloneHost(s.Host), lastActive: s.LastActive, prevIn: s.PrevTransferInSnapshot, prevOut: s.PrevTransferOutSnapshot})
 }
 
 func (s *Server) CopyFromRunningServer(old *Server) {

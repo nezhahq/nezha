@@ -126,6 +126,7 @@ func OnUserDelete(id []uint64, errorFunc func(string, ...any) error) error {
 			ServerTransferShared.OnServersDeleted(deletedServers)
 		}
 		ServerShared.Delete(deletedServers)
+		DeleteServerSnapshots(deletedServers)
 	}()
 
 	if len(id) < 1 {

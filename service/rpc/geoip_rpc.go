@@ -75,6 +75,11 @@ func (s *NezhaHandler) ReportGeoIP(ctx context.Context, report *pb.GeoIP) (*pb.G
 		log.Printf("NEZHA>> geoip.Lookup: %v", err)
 	}
 	geoIP.CountryCode = location
+	countryChanged := server.GeoIP == nil || server.GeoIP.CountryCode != location
 	server.GeoIP = &geoIP
+	if countryChanged {
+		server.TouchSnapshot()
+		singleton.ServerSnapshotShared.MarkDirty(clientID)
+	}
 	return &pb.GeoIP{Ip: nil, CountryCode: location, DashboardBootTime: singleton.DashboardBootTime}, nil
 }

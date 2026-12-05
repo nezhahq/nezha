@@ -105,7 +105,7 @@ func InitDBFromPath(path string) error {
 		model.NAT{}, model.DDNSProfile{}, model.NotificationGroupNotification{},
 		model.WAF{}, model.Oauth2Bind{}, model.ServerTransfer{}, model.JWTSession{},
 		model.APIToken{}, model.MCPAuditLog{}, model.OnlineSession{},
-		model.MCPOAuthClient{}, model.MCPOAuthCode{}, model.MCPOAuthGrant{})
+		model.MCPOAuthClient{}, model.MCPOAuthCode{}, model.MCPOAuthGrant{}, model.ServerSnapshot{})
 	if err != nil {
 		return err
 	}
@@ -177,8 +177,14 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		slist = utils.Seq2To1(ServerShared.Range)
 	}
 
+	var snapshots []model.ServerSnapshot
 	for server := range slist {
 		_, _, deltaIn, deltaOut := server.TransferDeltaAndAdvance()
+		// The advanced transfer snapshots are persisted with the traffic they
+		// account for: restoring older ones would record it again.
+		if row, ok := serverSnapshotRow(server); ok {
+			snapshots = append(snapshots, row)
+		}
 		tx := model.Transfer{
 			ServerID: server.ID,
 			In:       deltaIn,
@@ -191,10 +197,20 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		txs = append(txs, tx)
 	}
 
-	if len(txs) == 0 {
+	if len(txs) == 0 && len(snapshots) == 0 {
 		return
 	}
-	log.Printf("NEZHA>> Saved traffic metrics to database. Affected %d row(s), Error: %v", len(txs), DB.Create(txs).Error)
+	err := DB.Transaction(func(db *gorm.DB) error {
+		if len(txs) > 0 {
+			if err := db.Create(txs).Error; err != nil {
+				return err
+			}
+		}
+		return upsertServerSnapshots(db, snapshots)
+	})
+	if len(txs) > 0 || err != nil {
+		log.Printf("NEZHA>> Saved traffic metrics to database. Affected %d row(s), Error: %v", len(txs), err)
+	}
 }
 
 func PersistTransfer(transfer model.Transfer) error {

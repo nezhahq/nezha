@@ -343,6 +343,8 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 			if singleton.OnlineHistoryShared != nil {
 				singleton.OnlineHistoryShared.RecordOffline(clientID, time.Now())
 			}
+			// Persist the last state at once, not only within the throttle.
+			singleton.ServerSnapshotShared.MarkDirty(clientID)
 		})
 	}()
 	var state *pb.State
@@ -403,6 +405,7 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 		if !accepted {
 			return errors.New("state stream superseded")
 		}
+		singleton.ServerSnapshotShared.ObserveState(clientID, lastActive)
 
 		if err := notifyStateReceived(clientID, server.UUID, lease.Generation(), stateCount); err != nil {
 			return err
@@ -434,7 +437,11 @@ func (s *NezhaHandler) onReportSystemInfo(c context.Context, r *pb.Host) (model.
 	 * 当 agent 重启时，bootTime 变大，agent 端会先上报 host 信息，然后上报 state 信息
 	 * 这时可以借助上报顺序的空档，立即记录停机前的数据并重置 Prev* 数据，并由接下来的 state 方法重新赋值
 	 */
-	return server.RuntimeHandle().ApplyHostReport(&host, time.Now(), singleton.PersistTransfer)
+	result, err := server.RuntimeHandle().ApplyHostReport(&host, time.Now(), singleton.PersistHostRestart(server, &host))
+	if err == nil && result.Applied {
+		singleton.ServerSnapshotShared.MarkDirty(clientID)
+	}
+	return result, err
 }
 
 func (s *NezhaHandler) ReportSystemInfo(c context.Context, r *pb.Host) (*pb.Receipt, error) {

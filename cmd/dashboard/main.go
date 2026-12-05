@@ -91,6 +91,14 @@ func initSystem(bus chan<- *model.Service) error {
 		return err
 	}
 
+	// 服务器运行时快照：批量写入，并清理已删除服务器的残留快照
+	if _, err := singleton.CronShared.AddFunc("@every 30s", singleton.FlushServerSnapshots); err != nil {
+		return err
+	}
+	if _, err := singleton.CronShared.AddFunc("0 35 4 * * *", singleton.PruneServerSnapshots); err != nil {
+		return err
+	}
+
 	// WAF 记录保留清理：封禁到期后删除，否则每个来源地址的失败记录会永久保留
 	if _, err := singleton.CronShared.AddFunc("@every 1h", singleton.PruneExpiredWAFBlocks); err != nil {
 		return err
@@ -273,6 +281,7 @@ func main() {
 		log.Println("NEZHA>> Graceful::START")
 		rpc.CloseReceiptGate()
 		singleton.RecordTransferHourlyUsage()
+		singleton.ServerSnapshotShared.Flush(true)
 		singleton.CloseTSDB()
 		log.Println("NEZHA>> Graceful::END")
 		var err error
