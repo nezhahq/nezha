@@ -450,9 +450,44 @@ func TestServerSnapshotOutOfRangeCountersAreIsolated(t *testing.T) {
 	in, _ := recordedTransfer(t)
 	require.Equal(t, uint64(250), in)
 
-	// Restoring the snapshots does not break startup.
+	// Restoring the snapshots does not break startup, and without new
+	// reports the next record finds no traffic for the servers whose traffic
+	// was recorded.
+	ServerSnapshotShared.Flush(true)
 	restartDashboard(t)
 	restored, ok := ServerShared.Get(2)
 	require.True(t, ok)
-	require.Equal(t, huge+150, restored.RuntimeSnapshot().State.NetInTransfer)
+	require.Equal(t, uint64(math.MaxInt64), restored.RuntimeSnapshot().State.NetInTransfer)
+	countRecorded := func() int64 {
+		var n int64
+		require.NoError(t, DB.Model(&model.Transfer{}).Where("server_id IN ?", []uint64{1, 2}).Count(&n).Error)
+		return n
+	}
+	before := countRecorded()
+	RecordTransferHourlyUsage()
+	require.Equal(t, before, countRecorded())
+}
+
+// Totals beyond what SQLite stores, already settled (the transfer snapshots
+// equal the state): after a restore without new reports there is no traffic.
+func TestServerSnapshotSettledOutOfRangeTotalsRestoreWithoutTraffic(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	const huge = uint64(1) << 63
+	reportHost(t, s, model.Host{BootTime: 1000})
+	lease := s.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, s, model.HostState{NetInTransfer: huge, NetOutTransfer: huge + 1})
+	runtime := s.RuntimeSnapshot()
+	require.Equal(t, [2]uint64{huge, huge + 1}, [2]uint64{runtime.PrevTransferInSnapshot, runtime.PrevTransferOutSnapshot})
+	ServerSnapshotShared.Flush(false)
+
+	restored := restartDashboard(t)
+	advance, _, ok := restored.PeekTransferAdvance()
+	require.True(t, ok)
+	require.Zero(t, advance.DeltaIn)
+	require.Zero(t, advance.DeltaOut)
+	RecordTransferHourlyUsage(restored)
+	in, out := recordedTransfer(t)
+	require.Zero(t, in)
+	require.Zero(t, out)
 }

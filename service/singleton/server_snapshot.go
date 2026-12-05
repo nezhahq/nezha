@@ -162,7 +162,13 @@ func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot) model.S
 		}
 	}
 	if runtime.State != nil {
-		if b, err := json.Marshal(runtime.State); err == nil {
+		// The transfer totals are limited like the snapshots taken from them,
+		// so that the traffic between them stays the same or shrinks, never
+		// grows, through a restore.
+		state := *runtime.State
+		state.NetInTransfer = clampToInt64(state.NetInTransfer)
+		state.NetOutTransfer = clampToInt64(state.NetOutTransfer)
+		if b, err := json.Marshal(&state); err == nil {
 			row.State = string(b)
 		}
 	}
