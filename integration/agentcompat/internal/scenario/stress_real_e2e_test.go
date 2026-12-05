@@ -119,7 +119,7 @@ func captureStressResources(ctx context.Context, fixture *heldSessionSetRealFixt
 	if spec.Phase == stressResourceBaseline {
 		windowSpec.ObserveSample = observeStressDashboardSQLiteJournal(fixture.dashboard.DatabasePath() + "-journal")
 	}
-	baseline, err := processharness.SampleWindow(ctx, windowSpec)
+	baseline, err := sampleSettledStressWindow(ctx, windowSpec)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func captureStressResources(ctx context.Context, fixture *heldSessionSetRealFixt
 		if err != nil {
 			return nil, err
 		}
-		baseline, err := processharness.SampleWindow(ctx, processharness.WindowSpec{PID: identity.PID, Interval: contract.ResourceSampleInterval, CaptureFDObservations: diagnostics.Enabled()})
+		baseline, err := sampleSettledStressWindow(ctx, processharness.WindowSpec{PID: identity.PID, Interval: contract.ResourceSampleInterval, CaptureFDObservations: diagnostics.Enabled()})
 		if err != nil {
 			return nil, err
 		}
