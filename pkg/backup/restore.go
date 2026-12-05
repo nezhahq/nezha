@@ -619,7 +619,8 @@ func (m *Manager) Apply(ctx context.Context, req ApplyRequest) error {
 			m.reattachStage(stage)
 			return err
 		}
-		info, err := m.runBackup(backupCtx, name, s)
+		// Apply holds the database lock from here through the restart.
+		info, err := m.runBackup(backupCtx, name, s, true)
 		m.audit.record(auditEntry{Action: "backup", Actor: req.Actor, Name: name, SHA256: info.SHA256, Result: resultOf(err), Error: errString(err)})
 		if err != nil {
 			m.reattachStage(stage)

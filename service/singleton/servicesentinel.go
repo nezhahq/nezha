@@ -321,7 +321,7 @@ func NewServiceSentinel(serviceSentinelDispatchBus chan<- *model.Service) (*Serv
 	}
 
 	// 每周日凌晨 4:00 执行系统存储维护
-	_, err = CronShared.AddFunc("0 0 4 * * 0", PerformScheduledMaintenance)
+	_, err = CronShared.AddFunc("0 0 4 * * 0", func() { _ = PerformMaintenance() })
 	if err != nil {
 		log.Printf("NEZHA>> Warning: failed to schedule maintenance task: %v", err)
 	}
@@ -898,6 +898,8 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 					AvgDelay:  ts.ping,
 					Data:      mh.Data,
 					ServerID:  r.Reporter,
+					Up:        uint64(ts.successCount),
+					Down:      uint64(ts.count - ts.successCount),
 				})
 			}
 			ts.count = 0

@@ -96,6 +96,9 @@ func InitDBFromPath(path string) error {
 	if Conf.Debug {
 		DB = DB.Debug()
 	}
+	if err := enableIncrementalVacuumOnNewDB(context.Background()); err != nil {
+		log.Printf("NEZHA>> SQLite: could not enable incremental auto_vacuum on the new database: %v", err)
+	}
 	// Tokens issued before api_tokens.user_version existed inherit the owner's
 	// current version, so an upgrade keeps them valid until the next credential change.
 	backfillAPITokenUserVersion := DB.Migrator().HasTable(&model.APIToken{}) && !DB.Migrator().HasColumn(&model.APIToken{}, "user_version")
@@ -296,20 +299,10 @@ func CleanMonitorHistory() {
 	}
 }
 
-// PerformMaintenance 执行系统维护（SQLite VACUUM 和 TSDB 维护），由管理员手动触发。
+// PerformMaintenance 执行系统维护（SQLite 按需回收空闲页和 TSDB 维护）
 // It returns ErrDatabaseBusy without doing anything while a service history
 // cleanup or another maintenance is running.
 func PerformMaintenance() error {
-	return performMaintenance(false)
-}
-
-// PerformScheduledMaintenance is the weekly maintenance. Unlike the manual
-// one it skips a VACUUM expected to lock the dashboard for long.
-func PerformScheduledMaintenance() {
-	_ = performMaintenance(true)
-}
-
-func performMaintenance(scheduled bool) error {
 	if !dbMaintenanceMu.TryLock() {
 		log.Println("NEZHA>> System maintenance skipped: another database maintenance is in progress")
 		return ErrDatabaseBusy
@@ -317,9 +310,10 @@ func performMaintenance(scheduled bool) error {
 	defer dbMaintenanceMu.Unlock()
 	log.Println("NEZHA>> Starting system maintenance...")
 
-	// 1. SQLite 维护
+	// 1. SQLite 维护：按空闲页决定跳过、增量 vacuum 或短时 VACUUM，
+	// 不再无条件执行会长时间锁库的整库 VACUUM（见 maintainSQLite）。
 	if DB != nil {
-		maintainSQLite(scheduled)
+		maintainSQLite(context.Background())
 	}
 
 	// 2. TSDB 维护
@@ -329,33 +323,6 @@ func performMaintenance(scheduled bool) error {
 
 	log.Println("NEZHA>> System maintenance completed")
 	return nil
-}
-
-// maintainSQLite compacts the database. The maintenance used to VACUUM
-// whatever the database size and the free space: VACUUM needs room for a
-// compacted copy and the rollback journal, so it could fill the disk, and it
-// locks every request for its whole run (see database_vacuum.go). It now
-// applies the checks of the history cleanup's online compaction.
-func maintainSQLite(scheduled bool) {
-	st, err := readDBFileStats(context.Background())
-	if err != nil {
-		log.Printf("NEZHA>> SQLite: VACUUM skipped, cannot read the database statistics: %v", err)
-		return
-	}
-	if !vacuumHasSpace(st) {
-		log.Println("NEZHA>> SQLite: VACUUM skipped: not enough free disk space for the compacted copy")
-		return
-	}
-	if scheduled && scheduledVacuumTooLong(st) {
-		log.Printf("NEZHA>> SQLite: weekly VACUUM skipped: it would lock the dashboard for about %d s; compact while restarting from Settings > Database, or run the maintenance by hand", onlineVacuumSeconds(st.usedSize()))
-		return
-	}
-	log.Println("NEZHA>> SQLite: Starting VACUUM...")
-	if err := execVacuum(context.Background()); err != nil {
-		log.Printf("NEZHA>> SQLite: VACUUM failed: %v", err)
-	} else {
-		log.Println("NEZHA>> SQLite: VACUUM completed")
-	}
 }
 
 // IPDesensitize 根据设置选择是否对IP进行打码处理 返回处理后的IP(关闭打码则返回原IP)

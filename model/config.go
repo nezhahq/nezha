@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -106,6 +107,10 @@ type Config struct {
 	JWTSecretKeyLastRotatedVersion string `koanf:"jwt_secret_key_last_rotated_version" json:"jwt_secret_key_last_rotated_version,omitempty"`
 	ListenPort                     uint16 `koanf:"listen_port" json:"listen_port,omitempty"`
 	ListenHost                     string `koanf:"listen_host" json:"listen_host,omitempty"`
+	// ServiceHistoryRetentionDays configures daily automatic deletion of old
+	// SQLite service_histories rows. 0 disables it (the default); enabled
+	// values are in [AutoHistoryRetentionMinDays, HistoryCleanupMaxRetentionDays].
+	ServiceHistoryRetentionDays int `koanf:"service_history_retention_days" json:"service_history_retention_days,omitempty"`
 
 	jwtSecretFromEnv  bool `koanf:"-" json:"-" yaml:"-"`
 	jwtSecretFromYAML bool `koanf:"-" json:"-" yaml:"-"`
@@ -118,6 +123,18 @@ type Config struct {
 	// jwtIPChangeAllowed mirrors AllowJWTIPChange for concurrent authentication
 	// and setting updates. Keep atomic fields outside ConfigDashboard.
 	jwtIPChangeAllowed atomic.Bool `koanf:"-" json:"-" yaml:"-"`
+
+	// serviceHistoryRetentionDays mirrors the persisted
+	// ServiceHistoryRetentionDays for concurrent reads from GET
+	// /database/usage and the automatic cleanup. Only
+	// SaveAutoHistoryRetentionDays changes it, after writing the file, so
+	// neither the cleanup nor another save ever sees a value whose save has
+	// not succeeded. Keep atomic fields and mutexes outside ConfigDashboard.
+	serviceHistoryRetentionDays atomic.Int64 `koanf:"-" json:"-" yaml:"-"`
+	// saveMu is the config write lock: every path that changes settings and
+	// persists them holds it, so no save marshals fields another request is
+	// still writing (WithWriteLock, save, SaveAutoHistoryRetentionDays).
+	saveMu sync.Mutex `koanf:"-" json:"-" yaml:"-"`
 
 	// oauth2 配置
 	Oauth2 map[string]*Oauth2Config `koanf:"oauth2" json:"oauth2,omitempty"`
@@ -254,10 +271,17 @@ func (c *Config) Read(path string, frontendTemplates []FrontendTemplate) error {
 		c.OnlineStatsDays = DefaultOnlineStatsDays
 	}
 
-	// Both mirrors must be loaded before the first-start Save below, which
-	// persists them; otherwise it would record MCP as explicitly disabled.
+	if c.ServiceHistoryRetentionDays != 0 && !ValidAutoHistoryRetentionDays(c.ServiceHistoryRetentionDays) {
+		log.Printf("NEZHA>> service_history_retention_days %d out of range (0 or %d-%d), disabling automatic service history cleanup",
+			c.ServiceHistoryRetentionDays, AutoHistoryRetentionMinDays, HistoryCleanupMaxRetentionDays)
+		c.ServiceHistoryRetentionDays = 0
+	}
+
+	// Mirrors must be loaded before the first-start Save below, which
+	// persists them; otherwise it would overwrite loaded settings.
 	c.jwtIPChangeAllowed.Store(c.AllowJWTIPChange)
 	c.mcpEnabled.Store(c.EnableMCP)
+	c.serviceHistoryRetentionDays.Store(int64(c.ServiceHistoryRetentionDays))
 
 	if c.AgentSecretKey == "" {
 		c.AgentSecretKey, err = utils.GenerateRandomString(32)
@@ -295,9 +319,50 @@ func (c *Config) SetJWTIPChangeAllowed(v bool) {
 	c.jwtIPChangeAllowed.Store(v)
 }
 
+// AutoHistoryRetentionDays reports the automatic SQLite service history
+// retention in days (0 means disabled): the value loaded from the config file
+// or last saved by SaveAutoHistoryRetentionDays.
+func (c *Config) AutoHistoryRetentionDays() int {
+	return int(c.serviceHistoryRetentionDays.Load())
+}
+
+// SetAutoHistoryRetentionDays sets the retention in memory only; the next
+// save persists it. Production code changes it with
+// SaveAutoHistoryRetentionDays instead.
+func (c *Config) SetAutoHistoryRetentionDays(days int) {
+	c.serviceHistoryRetentionDays.Store(int64(days))
+}
+
+// SaveAutoHistoryRetentionDays writes the config file with days as the
+// automatic service history retention and makes it the current value only
+// once the file is written. On failure nothing changes: the current value,
+// and what any other save writes, stay the previous retention.
+func (c *Config) SaveAutoHistoryRetentionDays(days int) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	if err := c.saveLocked(days); err != nil {
+		c.ServiceHistoryRetentionDays = c.AutoHistoryRetentionDays()
+		return err
+	}
+	c.serviceHistoryRetentionDays.Store(int64(days))
+	return nil
+}
+
 // Save 保存配置文件
 func (c *Config) Save() error {
 	return c.save()
+}
+
+// WithWriteLock runs mutate while holding the config write lock, for a
+// handler that assigns several settings and then persists them: a save from
+// another request (PUT /database/history-retention, the MCP kill switch)
+// would otherwise marshal the half-applied fields. mutate must persist with
+// the save it is given — Save would deadlock on the same lock. The write lock
+// is taken before any other settings lock (singleton.ConfigClass).
+func (c *Config) WithWriteLock(mutate func(save func() error) error) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	return mutate(func() error { return c.saveLocked(c.AutoHistoryRetentionDays()) })
 }
 
 func (c *Config) RotateJWTSecretKeyIfNeeded(currentVersion string) (bool, error) {
@@ -375,8 +440,17 @@ func (c *Config) restrictFileMode() {
 }
 
 func (c *Config) save() error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	return c.saveLocked(c.AutoHistoryRetentionDays())
+}
+
+// saveLocked writes the config file with retentionDays as
+// service_history_retention_days. The caller holds saveMu.
+func (c *Config) saveLocked(retentionDays int) error {
 	c.EnableMCP = c.mcpEnabled.Load()
 	c.AllowJWTIPChange = c.jwtIPChangeAllowed.Load()
+	c.ServiceHistoryRetentionDays = retentionDays
 	data, err := yaml.Marshal(c)
 	if err != nil {
 		return err

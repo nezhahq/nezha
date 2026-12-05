@@ -19,23 +19,31 @@ import (
 func TestRecommendVacuum(t *testing.T) {
 	const mib = 1 << 20
 	for _, c := range []struct {
-		sizeAfter    int64
-		restart      bool
-		seconds      int
-		mode, reason string
+		sizeAfter          int64
+		restart            bool
+		incremental        bool
+		seconds            int
+		restartDownSeconds int
+		mode, reason       string
 	}{
-		{0, true, 1, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
-		{50 * mib, true, 1, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
-		{204 * mib, true, 3, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
-		{220 * mib, true, 4, model.HistoryVacuumModeRestart, model.HistoryVacuumReasonLong},
-		{2 << 30, true, 30, model.HistoryVacuumModeRestart, model.HistoryVacuumReasonLong},
-		{2 << 30, false, 30, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonRestartUnavailable},
-		{50 * mib, false, 1, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
+		{0, true, false, 1, 1 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
+		{50 * mib, true, false, 1, 1 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
+		{204 * mib, true, false, 3, 3 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
+		{220 * mib, true, false, 4, 4 + restartStartupAllowanceSeconds, model.HistoryVacuumModeRestart, model.HistoryVacuumReasonLong},
+		{2 << 30, true, false, 30, 30 + restartStartupAllowanceSeconds, model.HistoryVacuumModeRestart, model.HistoryVacuumReasonLong},
+		{2 << 30, false, false, 30, 30 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonRestartUnavailable},
+		{50 * mib, false, false, 1, 1 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort},
+		// Incremental databases reclaim pages in short non-blocking batches:
+		// online mode is always recommended with 0 blocking seconds, even on a
+		// multi-GiB database; restart downtime still reflects a full VACUUM.
+		{50 * mib, true, true, 0, 1 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonIncremental},
+		{2 << 30, true, true, 0, 30 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonIncremental},
+		{2 << 30, false, true, 0, 30 + restartStartupAllowanceSeconds, model.HistoryVacuumModeOnline, model.HistoryVacuumReasonIncremental},
 	} {
 		e := &model.HistoryCleanupEstimate{SizeAfter: c.sizeAfter}
-		recommendVacuum(e, c.restart)
+		recommendVacuum(e, c.restart, c.incremental)
 		require.Equal(t, c.seconds, e.OnlineVacuumSeconds, c)
-		require.Equal(t, c.seconds+restartStartupAllowanceSeconds, e.RestartDowntimeSeconds, c)
+		require.Equal(t, c.restartDownSeconds, e.RestartDowntimeSeconds, c)
 		require.Equal(t, c.mode, e.RecommendedVacuumMode, c)
 		require.Equal(t, c.reason, e.RecommendationReason, c)
 	}
@@ -178,9 +186,8 @@ func TestVacuumOnRestartFailureAndDiskFull(t *testing.T) {
 	RunPendingVacuum()
 	job := currentHistoryJob()
 	require.Equal(t, model.HistoryCleanupFailed, job.State)
-	require.Contains(t, job.Error, "VACUUM failed")
-	require.Contains(t, job.Error, "dashboard log")
-	require.NotContains(t, job.Error, "injected", "SQLite's error text stays in the log")
+	// The error itself is only logged (see TestMaintenanceJobErrorsNameTheStepOnly).
+	require.Equal(t, "deleted 7 rows, but VACUUM failed; see the dashboard log for details", job.Error)
 
 	execVacuum = originalExec
 	diskFreeFunc = func(string) (int64, error) { return 1, nil }

@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
-	"math"
 	"os"
 	"time"
 
@@ -17,10 +15,12 @@ import (
 // request (WAF, session checks, handlers) meets the lock, waits busy_timeout
 // (5 s) and then fails. A long VACUUM is therefore better run while the
 // dashboard restarts, before it opens HTTP and gRPC.
+// vacuumSecondsPerGiB is the upper end of the measured cold-cache VACUUM
+// rate (11-15 s per GiB left in the database). Tests raise it to make a
+// small database look long to compact.
+var vacuumSecondsPerGiB = 15.0
+
 const (
-	// vacuumSecondsPerGiB is the upper end of the measured cold-cache VACUUM
-	// rate (11-15 s per GiB left in the database).
-	vacuumSecondsPerGiB = 15
 	// vacuumRestartThresholdSeconds: an online VACUUM expected to take longer
 	// is not recommended. busy_timeout is 5 s; this keeps a 40% margin.
 	vacuumRestartThresholdSeconds = 3
@@ -40,9 +40,9 @@ const (
 
 // Replaced by tests.
 var (
-	execVacuum = func(ctx context.Context) error {
-		return DB.WithContext(ctx).Exec("VACUUM").Error
-	}
+	// execVacuum compacts the database and turns it to incremental
+	// auto_vacuum mode, so later maintenance needs no full VACUUM.
+	execVacuum = vacuumToIncremental
 	// restartSupervised reports whether a supervisor will start the
 	// dashboard again after it exits: systemd sets INVOCATION_ID for its
 	// services, and container runtimes leave these files.
@@ -77,9 +77,19 @@ func vacuumMarkerPath(dbPath, suffix string) string {
 }
 
 // recommendVacuum fills the expected durations and the recommended mode of e.
-func recommendVacuum(e *model.HistoryCleanupEstimate, restartAvailable bool) {
-	e.OnlineVacuumSeconds = onlineVacuumSeconds(e.SizeAfter)
-	e.RestartDowntimeSeconds = e.OnlineVacuumSeconds + restartStartupAllowanceSeconds
+// When incremental is true, online compaction runs incremental_vacuum in short
+// non-blocking batches, so OnlineVacuumSeconds is 0 and online mode is always
+// recommended; RestartDowntimeSeconds still estimates a full VACUUM on restart.
+func recommendVacuum(e *model.HistoryCleanupEstimate, restartAvailable, incremental bool) {
+	fullSeconds := onlineVacuumSeconds(e.SizeAfter)
+	e.RestartDowntimeSeconds = fullSeconds + restartStartupAllowanceSeconds
+	if incremental {
+		e.OnlineVacuumSeconds = 0
+		e.RecommendedVacuumMode = model.HistoryVacuumModeOnline
+		e.RecommendationReason = model.HistoryVacuumReasonIncremental
+		return
+	}
+	e.OnlineVacuumSeconds = fullSeconds
 	switch {
 	case e.OnlineVacuumSeconds <= vacuumRestartThresholdSeconds:
 		e.RecommendedVacuumMode, e.RecommendationReason = model.HistoryVacuumModeOnline, model.HistoryVacuumReasonShort
@@ -88,20 +98,6 @@ func recommendVacuum(e *model.HistoryCleanupEstimate, restartAvailable bool) {
 	default:
 		e.RecommendedVacuumMode, e.RecommendationReason = model.HistoryVacuumModeOnline, model.HistoryVacuumReasonRestartUnavailable
 	}
-}
-
-// onlineVacuumSeconds is the expected duration of an online VACUUM of a
-// database that holds size bytes once compacted (at least 1).
-func onlineVacuumSeconds(size int64) int {
-	return max(int(math.Ceil(float64(size)/(1<<30)*vacuumSecondsPerGiB)), 1)
-}
-
-// scheduledVacuumTooLong reports whether the weekly maintenance would lock
-// the dashboard for longer than an online compaction is recommended for.
-// Nobody chose that downtime, so it is left to a cleanup compacting while
-// restarting, or to the manual maintenance.
-func scheduledVacuumTooLong(st dbFileStats) bool {
-	return onlineVacuumSeconds(st.usedSize()) > vacuumRestartThresholdSeconds
 }
 
 // vacuumMarker is the content of the pending, running and result markers.
@@ -155,7 +151,11 @@ func requestVacuumOnRestart(job model.HistoryCleanupJob, dbPath string, sizeBefo
 		return err
 	}
 	setHistoryJob(job)
-	log.Printf("NEZHA>> service history cleanup: deleted %d rows older than %d days, restarting to compact the database", job.DeletedRows, job.RetentionDays)
+	if job.CompactOnly {
+		log.Println("NEZHA>> database compaction: restarting to compact the database")
+	} else {
+		log.Printf("NEZHA>> service history cleanup: deleted %d rows older than %d days, restarting to compact the database", job.DeletedRows, job.RetentionDays)
+	}
 	time.Sleep(restartAnnounceDelay)
 	RequestRestart()
 	return nil
@@ -188,7 +188,7 @@ func RunPendingVacuum() {
 
 	if m, err := readVacuumMarker(running); err == nil || !errors.Is(err, os.ErrNotExist) {
 		m.Job.State = model.HistoryCleanupFailed
-		m.Job.Error = "the previous compaction did not finish: the dashboard stopped during VACUUM"
+		m.Job.Error = jobStepUnfinishedRun
 		finishVacuumOnStart(result, running, m)
 	}
 	if _, err := os.Stat(pending); err == nil {
@@ -209,19 +209,28 @@ func RunPendingVacuum() {
 }
 
 func runVacuumOnStart(running string) vacuumMarker {
-	m, err := readVacuumMarker(running)
-	if err != nil {
+	// As failMaintenanceJob: the error goes to the log, the job (kept in
+	// the result marker and answered to the admin page) names the step.
+	var m vacuumMarker
+	fail := func(step string, err error) vacuumMarker {
+		log.Printf("NEZHA>> database compaction failed: %s: %v", step, err)
 		m.Job.State = model.HistoryCleanupFailed
-		m.Job.Error = fmt.Sprintf("the compaction request could not be read: %v", err)
+		m.Job.Error = historyJobError(m.Job, step)
 		return m
+	}
+	var err error
+	m, err = readVacuumMarker(running)
+	if err != nil {
+		// The request is lost: report it as a compaction alone, without a
+		// row count it no longer knows.
+		m.Job.CompactOnly = true
+		return fail(jobStepReadRequest, err)
 	}
 	ctx := context.Background()
 	st, err := readDBFileStats(ctx)
 	switch {
 	case err != nil:
-		m.Job.State = model.HistoryCleanupFailed
-		log.Printf("NEZHA>> pending database compaction: %v", err)
-		m.Job.Error = historyJobError(m.Job.DeletedRows, "reading the database statistics failed")
+		return fail(jobStepReadStats, err)
 	case !vacuumHasSpace(st):
 		m.Job.State = model.HistoryCleanupSucceeded
 		m.Job.VacuumSkipped = model.HistoryVacuumInsufficientDisk
@@ -229,11 +238,7 @@ func runVacuumOnStart(running string) vacuumMarker {
 		log.Println("NEZHA>> Compacting the database before the dashboard starts (VACUUM)...")
 		started := time.Now()
 		if err := execVacuum(ctx); err != nil {
-			m.Job.State = model.HistoryCleanupFailed
-			// SQLite's error text only goes to the log, as for an online
-			// compaction (see runHistoryCleanup).
-			log.Printf("NEZHA>> database compaction while restarting failed: %v", err)
-			m.Job.Error = historyJobError(m.Job.DeletedRows, "VACUUM failed")
+			m = fail(jobStepVacuum, err)
 		} else {
 			m.Job.State = model.HistoryCleanupSucceeded
 			log.Printf("NEZHA>> Database compacted in %s", time.Since(started).Round(time.Millisecond))

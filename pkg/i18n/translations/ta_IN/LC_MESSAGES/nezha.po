@@ -320,3 +320,16 @@ msgstr "கீழே"
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr "பயனர் ஐடி குறிப்பிடப்படவில்லை"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "சுருக்க முறை online அல்லது restart ஆக இருக்க வேண்டும்"
+
+#: cmd/dashboard/controller/database.go:121
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr "தானியங்கி சுத்திகரிப்பு தக்கவைப்பு நாட்கள் 0 அல்லது %d முதல் %d வரை இருக்க வேண்டும்"
+
+#: cmd/dashboard/controller/database.go:129
+msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
+msgstr "மறுதொடக்கத்தின்போது தரவுத்தளத்தைச் சுருக்க போதுமான வட்டு இடம் இல்லை; எதுவும் நீக்கப்படவில்லை"

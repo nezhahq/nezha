@@ -57,7 +57,8 @@ msgstr ""
 #: cmd/dashboard/controller/permissions.go:554
 #: cmd/dashboard/controller/permissions.go:562
 #: cmd/dashboard/controller/server.go:76 cmd/dashboard/controller/server.go:86
-#: cmd/dashboard/controller/server.go:89 cmd/dashboard/controller/server.go:153
+#: cmd/dashboard/controller/server.go:89
+#: cmd/dashboard/controller/server.go:153
 #: cmd/dashboard/controller/server.go:159
 #: cmd/dashboard/controller/server.go:190
 #: cmd/dashboard/controller/server.go:295
@@ -344,7 +345,8 @@ msgstr ""
 
 #: cmd/dashboard/controller/controller.go:293
 #: cmd/dashboard/controller/controller.go:361
-#: cmd/dashboard/controller/oauth2.go:82 cmd/dashboard/controller/oauth2.go:218
+#: cmd/dashboard/controller/oauth2.go:82
+#: cmd/dashboard/controller/oauth2.go:218
 #: cmd/dashboard/controller/oauth2.go:228
 #: cmd/dashboard/controller/oauth2.go:363
 #: cmd/dashboard/controller/server_group.go:186
@@ -380,8 +382,8 @@ msgstr ""
 
 #: cmd/dashboard/controller/database.go:79
 msgid ""
-"the dashboard cannot restart itself, so it cannot compact the database while "
-"restarting"
+"the dashboard cannot restart itself, so it cannot compact the database while"
+" restarting"
 msgstr ""
 
 #: cmd/dashboard/controller/ddns.go:71 cmd/dashboard/controller/ddns.go:132
@@ -403,8 +405,8 @@ msgstr ""
 #: cmd/dashboard/controller/login_origin.go:38
 msgid ""
 "Login was refused because the request Origin does not match the Host "
-"received by the dashboard. If you use a reverse proxy, make sure it forwards "
-"the original Host header, including the port."
+"received by the dashboard. If you use a reverse proxy, make sure it forwards"
+" the original Host header, including the port."
 msgstr ""
 
 #: cmd/dashboard/controller/nat.go:58 cmd/dashboard/controller/nat.go:63
@@ -434,7 +436,8 @@ msgstr ""
 msgid "group id %d does not exist"
 msgstr ""
 
-#: cmd/dashboard/controller/oauth2.go:65 cmd/dashboard/controller/oauth2.go:140
+#: cmd/dashboard/controller/oauth2.go:65
+#: cmd/dashboard/controller/oauth2.go:140
 msgid "provider is required"
 msgstr ""
 
@@ -442,7 +445,8 @@ msgstr ""
 msgid "invalid OAuth action"
 msgstr ""
 
-#: cmd/dashboard/controller/oauth2.go:88 cmd/dashboard/controller/oauth2.go:144
+#: cmd/dashboard/controller/oauth2.go:88
+#: cmd/dashboard/controller/oauth2.go:144
 #: cmd/dashboard/controller/oauth2.go:196
 msgid "provider not found"
 msgstr ""
@@ -506,7 +510,8 @@ msgstr ""
 msgid "too many rules, at most %d"
 msgstr ""
 
-#: cmd/dashboard/controller/server.go:84 cmd/dashboard/controller/server.go:129
+#: cmd/dashboard/controller/server.go:84
+#: cmd/dashboard/controller/server.go:129
 #, c-format
 msgid "server id %d does not exist"
 msgstr ""
@@ -675,4 +680,19 @@ msgstr ""
 
 #: service/singleton/user.go:132
 msgid "user id not specified"
+msgstr ""
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr ""
+
+#: cmd/dashboard/controller/database.go:121
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr ""
+
+#: cmd/dashboard/controller/database.go:129
+msgid ""
+"not enough free disk space to compact the database while restarting; nothing"
+" was deleted"
 msgstr ""

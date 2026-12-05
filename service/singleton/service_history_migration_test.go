@@ -10,11 +10,11 @@ import (
 	"github.com/nezhahq/nezha/model"
 )
 
-// legacyServiceHistory is ServiceHistory as earlier releases declared it,
-// with the single-column created_at index.
-type legacyServiceHistory struct {
+// compositeOnlyServiceHistory is ServiceHistory as the release that dropped
+// the single-column created_at index declared it: only the four-column index.
+type compositeOnlyServiceHistory struct {
 	ID        uint64    `gorm:"primaryKey"`
-	CreatedAt time.Time `gorm:"index;<-:create;index:idx_server_id_created_at_service_id_avg_delay"`
+	CreatedAt time.Time `gorm:"<-:create;index:idx_server_id_created_at_service_id_avg_delay"`
 	UpdatedAt time.Time `gorm:"autoUpdateTime"`
 	ServiceID uint64    `gorm:"index:idx_server_id_created_at_service_id_avg_delay"`
 	ServerID  uint64    `gorm:"index:idx_server_id_created_at_service_id_avg_delay"`
@@ -24,71 +24,70 @@ type legacyServiceHistory struct {
 	Data      string
 }
 
-func (legacyServiceHistory) TableName() string { return "service_histories" }
+func (compositeOnlyServiceHistory) TableName() string { return "service_histories" }
 
-const compositeHistoryIndex = "idx_server_id_created_at_service_id_avg_delay"
-
-func TestMigrateServiceHistoryDropsLegacyCreatedAtIndex(t *testing.T) {
+// Upgrading from that release rebuilds the created_at index the cleanup
+// relies on, besides replacing the four-column index.
+func TestMigrateServiceHistoryFromCompositeOnlySchema(t *testing.T) {
 	newHistoryCleanupTestDB(t)
 	require.NoError(t, DB.Migrator().DropTable(&model.ServiceHistory{}))
-	require.NoError(t, DB.AutoMigrate(&legacyServiceHistory{}))
-	require.True(t, DB.Migrator().HasIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCreatedAtIndex))
+	require.NoError(t, DB.AutoMigrate(&compositeOnlyServiceHistory{}))
+	require.False(t, DB.Migrator().HasIndex(&model.ServiceHistory{}, createdAtIndex))
 	require.NoError(t, DB.Create(&model.ServiceHistory{ServiceID: 1, ServerID: 1, CreatedAt: time.Now()}).Error)
 
 	for range 2 { // the second run finds nothing to do
 		require.NoError(t, migrateServiceHistory())
-		require.False(t, DB.Migrator().HasIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCreatedAtIndex))
-		require.True(t, DB.Migrator().HasIndex(&model.ServiceHistory{}, compositeHistoryIndex))
+		requireServiceHistoryIndexes(t, false)
 	}
 	var n int64
 	require.NoError(t, DB.Model(&model.ServiceHistory{}).Count(&n).Error)
 	require.Equal(t, int64(1), n)
 }
 
-func TestNewServiceHistoryTableHasNoLegacyIndex(t *testing.T) {
+// From that schema the four-column index is the only one the cleanup can
+// search by time, so a failed upgrade must keep it.
+func TestMigrateServiceHistoryFromCompositeOnlySchemaKeepsIndexWhenBuildFails(t *testing.T) {
 	newHistoryCleanupTestDB(t)
+	require.NoError(t, DB.Migrator().DropTable(&model.ServiceHistory{}))
+	require.NoError(t, DB.AutoMigrate(&compositeOnlyServiceHistory{}))
+	unblock := blockServiceHistoryIndex(t, serverCreatedAtIndex)
+
+	require.Error(t, migrateServiceHistory())
+	require.True(t, DB.Migrator().HasIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCompositeIndex))
+	steps := historyCleanupSteps(time.Now(), 7)
+	for _, step := range steps[:2] {
+		requireSearchesIndex(t, "SELECT id FROM service_histories WHERE "+step.cond+" LIMIT 5000", step.args, model.LegacyServiceHistoryCompositeIndex)
+	}
+
+	unblock()
 	require.NoError(t, migrateServiceHistory())
-	require.False(t, DB.Migrator().HasIndex(&model.ServiceHistory{}, model.LegacyServiceHistoryCreatedAtIndex))
-	require.True(t, DB.Migrator().HasIndex(&model.ServiceHistory{}, compositeHistoryIndex))
+	requireServiceHistoryIndexes(t, false)
 }
 
-// Every created_at range query on service history must still search the
-// composite index after the single-column index is gone, not scan the table.
-func TestServiceHistoryQueriesUseCompositeIndex(t *testing.T) {
+func requireSearchesIndex(t *testing.T, q string, args []any, index string) {
+	t.Helper()
+	rows, err := DB.Raw("EXPLAIN QUERY PLAN "+q, args...).Rows()
+	require.NoError(t, err)
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Close())
+	joined := strings.Join(plan, " | ")
+	require.Contains(t, joined, "SEARCH service_histories USING", q)
+	require.Contains(t, joined, "INDEX "+index+" (", q)
+}
+
+// The time-bounded cleanup steps search an index instead of scanning the
+// table.
+func TestServiceHistoryCleanupStepsUseIndexes(t *testing.T) {
 	newHistoryCleanupTestDB(t)
 	require.NoError(t, migrateServiceHistory())
-	now := time.Now()
-	queries := []struct {
-		sql  string
-		args []any
-	}{
-		{"SELECT * FROM service_histories WHERE service_id = ? AND server_id != 0 AND created_at >= ? ORDER BY server_id, created_at", []any{1, now}},
-		{"SELECT * FROM service_histories WHERE server_id = ? AND created_at >= ? ORDER BY service_id, created_at", []any{1, now}},
-		{"SELECT * FROM service_histories WHERE created_at > ? AND created_at < ? AND server_id = 0", []any{now, now}},
-		{"SELECT * FROM service_histories WHERE created_at >= ? AND server_id = 0", []any{now}},
-		{"SELECT id FROM service_histories WHERE created_at >= ? ORDER BY created_at LIMIT 1", []any{now}},
-	}
-	// The time-bounded cleanup steps search the index; the orphan step and
-	// the estimate (which includes it) read the whole composite index.
-	steps := historyCleanupSteps(now, 7)
-	for _, step := range steps[:2] {
-		queries = append(queries, struct {
-			sql  string
-			args []any
-		}{"SELECT id FROM service_histories WHERE " + step.cond + " LIMIT 5000", step.args})
-	}
-	for _, q := range queries {
-		rows, err := DB.Raw("EXPLAIN QUERY PLAN "+q.sql, q.args...).Rows()
-		require.NoError(t, err)
-		var plan []string
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			plan = append(plan, detail)
-		}
-		require.NoError(t, rows.Close())
-		require.Contains(t, strings.Join(plan, " | "), "SEARCH service_histories USING", q.sql)
-		require.Contains(t, strings.Join(plan, " | "), "INDEX "+compositeHistoryIndex, q.sql)
+	steps := historyCleanupSteps(time.Now(), 7)
+	for i, index := range []string{createdAtIndex, serverCreatedAtIndex} {
+		requireSearchesIndex(t, "SELECT id FROM service_histories WHERE "+steps[i].cond+" LIMIT 5000", steps[i].args, index)
 	}
 }

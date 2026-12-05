@@ -15,13 +15,27 @@ import (
 
 var Conf *ConfigClass
 
+// ConfigClass locks, outermost first. A path that persists settings while
+// holding one of the inner locks takes the config write lock (WithWriteLock)
+// before it and saves with the save WithWriteLock gives it: Save, called
+// under an inner lock, would take the write lock in the opposite order of
+// PATCH /setting and deadlock with it.
+//
+//	model.Config write lock (WithWriteLock, Save)
+//	  frontendSelectionMu
+//	    natDomainPolicyMu
+//	      onlineHistoryRetentionMu
+//
+// serviceHistoryRetentionMu is taken before the write lock
+// (CommitAutoHistoryRetention).
 type ConfigClass struct {
 	*model.Config
 
-	onlineHistoryRetentionMu sync.RWMutex
-	frontendSelectionMu      sync.RWMutex
-	natDomainPolicyMu        sync.RWMutex
-	FrontendStore            *frontend.Store `json:"-"`
+	onlineHistoryRetentionMu  sync.RWMutex
+	serviceHistoryRetentionMu sync.Mutex
+	frontendSelectionMu       sync.RWMutex
+	natDomainPolicyMu         sync.RWMutex
+	FrontendStore             *frontend.Store `json:"-"`
 
 	IgnoredIPNotificationServerIDs map[uint64]bool `json:"ignored_ip_notification_server_ids,omitempty"`
 	Oauth2Providers                []string        `json:"oauth2_providers,omitempty"`
@@ -54,9 +68,22 @@ func InitConfigFromPath(path string) error {
 	return nil
 }
 
+// Save persists the settings. Do not call it while holding one of the
+// ConfigClass locks: use the save of WithWriteLock (see ConfigClass).
 func (c *ConfigClass) Save() error {
-	c.updateIgnoredIPNotificationID()
-	return c.Config.Save()
+	return c.WithWriteLock(func(save func() error) error { return save() })
+}
+
+// WithWriteLock runs mutate under the config write lock, see
+// model.Config.WithWriteLock. The save it gives mutate also refreshes the
+// ignored IP notification servers, as Save does.
+func (c *ConfigClass) WithWriteLock(mutate func(save func() error) error) error {
+	return c.Config.WithWriteLock(func(save func() error) error {
+		return mutate(func() error {
+			c.updateIgnoredIPNotificationID()
+			return save()
+		})
+	})
 }
 
 // updateIgnoredIPNotificationID 更新用于判断服务器ID是否属于特定服务器的map
@@ -96,6 +123,17 @@ func (c *ConfigClass) CommitOnlineHistoryRetention(days *int, persist func() err
 		return err
 	}
 	return nil
+}
+
+// CommitAutoHistoryRetention saves an automatic service history retention
+// change with persist, which writes the config file with days and publishes
+// it only when the write succeeds (model.Config.SaveAutoHistoryRetentionDays).
+// Changes are serialized; while persist runs, and after it fails, the
+// automatic cleanup and every other config save keep the previous value.
+func (c *ConfigClass) CommitAutoHistoryRetention(days int, persist func(days int) error) error {
+	c.serviceHistoryRetentionMu.Lock()
+	defer c.serviceHistoryRetentionMu.Unlock()
+	return persist(days)
 }
 
 // SettingsSnapshot copies response fields without copying the retention mutex.

@@ -73,6 +73,10 @@ func initSystem(bus chan<- *model.Service) error {
 		return err
 	}
 
+	if err := singleton.RegisterAutoHistoryCleanupCron(); err != nil {
+		return err
+	}
+
 	if _, err := singleton.CronShared.AddFunc("0 30 3 * * *", singleton.CleanMonitorHistory); err != nil {
 		return err
 	}

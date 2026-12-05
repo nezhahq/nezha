@@ -1,10 +1,12 @@
 package model
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -422,6 +424,128 @@ func TestSavedEmptySettingsOverrideEnvironment(t *testing.T) {
 	})
 }
 
+func TestSaveAutoHistoryRetentionDaysFailureKeepsPreviousValue(t *testing.T) {
+	file := newTempConfig(t, "jwt_secret_key: test\nagent_secret_key: agent\nservice_history_retention_days: 30\n")
+	t.Cleanup(func() { os.Remove(file) })
+	c := &Config{}
+	if err := c.Read(file, nil); err != nil {
+		t.Fatalf("read config failed: %v", err)
+	}
+
+	// A file in place of the config directory makes the write fail.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := c.filePath
+	c.filePath = filepath.Join(blocker, "config.yaml")
+	if err := c.SaveAutoHistoryRetentionDays(90); err == nil {
+		t.Fatal("expected the save to fail")
+	}
+	if got := c.AutoHistoryRetentionDays(); got != 30 {
+		t.Fatalf("expected 30 after a failed save, got %d", got)
+	}
+	if c.ServiceHistoryRetentionDays != 30 {
+		t.Fatalf("expected the public field restored to 30, got %d", c.ServiceHistoryRetentionDays)
+	}
+
+	// The next ordinary save writes the previous value, not the rejected one.
+	c.filePath = path
+	if err := c.Save(); err != nil {
+		t.Fatalf("save config failed: %v", err)
+	}
+	reloaded := &Config{}
+	if err := reloaded.Read(file, nil); err != nil {
+		t.Fatalf("reload config failed: %v", err)
+	}
+	if got := reloaded.AutoHistoryRetentionDays(); got != 30 {
+		t.Fatalf("expected 30 after reload, got %d", got)
+	}
+
+	if err := c.SaveAutoHistoryRetentionDays(90); err != nil {
+		t.Fatalf("save retention failed: %v", err)
+	}
+	if got := c.AutoHistoryRetentionDays(); got != 90 {
+		t.Fatalf("expected 90 after a successful save, got %d", got)
+	}
+	reloaded = &Config{}
+	if err := reloaded.Read(file, nil); err != nil {
+		t.Fatalf("reload config failed: %v", err)
+	}
+	if got := reloaded.AutoHistoryRetentionDays(); got != 90 {
+		t.Fatalf("expected 90 after reload, got %d", got)
+	}
+}
+
+func TestServiceHistoryRetentionDaysConfig(t *testing.T) {
+	t.Run("default disabled when absent", func(t *testing.T) {
+		file := newTempConfig(t, "jwt_secret_key: test\nagent_secret_key: agent\n")
+		t.Cleanup(func() { os.Remove(file) })
+
+		c := &Config{}
+		if err := c.Read(file, nil); err != nil {
+			t.Fatalf("read config failed: %v", err)
+		}
+		if got := c.AutoHistoryRetentionDays(); got != 0 {
+			t.Fatalf("expected 0 when absent, got %d", got)
+		}
+	})
+
+	t.Run("valid value persists across save and reload", func(t *testing.T) {
+		file := newTempConfig(t, "jwt_secret_key: test\nagent_secret_key: agent\nservice_history_retention_days: 30\n")
+		t.Cleanup(func() { os.Remove(file) })
+
+		c := &Config{}
+		if err := c.Read(file, nil); err != nil {
+			t.Fatalf("read config failed: %v", err)
+		}
+		if got := c.AutoHistoryRetentionDays(); got != 30 {
+			t.Fatalf("expected 30, got %d", got)
+		}
+
+		c.SetAutoHistoryRetentionDays(90)
+		if err := c.Save(); err != nil {
+			t.Fatalf("save config failed: %v", err)
+		}
+
+		reloaded := &Config{}
+		if err := reloaded.Read(file, nil); err != nil {
+			t.Fatalf("reload config failed: %v", err)
+		}
+		if got := reloaded.AutoHistoryRetentionDays(); got != 90 {
+			t.Fatalf("expected 90 after reload, got %d", got)
+		}
+
+		// Disabling omits the field on disk and reloads as 0.
+		reloaded.SetAutoHistoryRetentionDays(0)
+		if err := reloaded.Save(); err != nil {
+			t.Fatalf("save disabled config failed: %v", err)
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read saved file failed: %v", err)
+		}
+		if strings.Contains(string(raw), "service_history_retention_days") {
+			t.Fatalf("expected service_history_retention_days omitted when 0, got:\n%s", raw)
+		}
+	})
+
+	t.Run("out of range values treated as disabled", func(t *testing.T) {
+		for _, v := range []string{"-5", "1", "6", "3651"} {
+			file := newTempConfig(t, "jwt_secret_key: test\nagent_secret_key: agent\nservice_history_retention_days: "+v+"\n")
+			t.Cleanup(func() { os.Remove(file) })
+
+			c := &Config{}
+			if err := c.Read(file, nil); err != nil {
+				t.Fatalf("read config (%s) failed: %v", v, err)
+			}
+			if got := c.AutoHistoryRetentionDays(); got != 0 {
+				t.Fatalf("out-of-range value %s should disable cleanup (0), got %d", v, got)
+			}
+		}
+	})
+}
+
 func newTempConfig(t *testing.T, cfg string) string {
 	t.Helper()
 
@@ -437,4 +561,96 @@ func newTempConfig(t *testing.T, cfg string) string {
 	}
 
 	return file.Name()
+}
+
+// WithWriteLock, Save and SaveAutoHistoryRetentionDays are the three paths
+// that persist settings. They must serialize: a save marshalling the whole
+// Config while another request assigns fields is a data race, and could write
+// settings that are only half applied. Run with -race.
+func TestConfigWritesSerialize(t *testing.T) {
+	file := newTempConfig(t, "agent_secret_key: none\njwt_secret_key: test\n")
+	t.Cleanup(func() { os.Remove(file) })
+	c := &Config{}
+	if err := c.Read(file, nil); err != nil {
+		t.Fatalf("read config failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 90)
+	for i := range 30 {
+		wg.Add(3)
+		go func(i int) {
+			defer wg.Done()
+			errs <- c.WithWriteLock(func(save func() error) error {
+				c.SiteName = fmt.Sprintf("site-%d", i)
+				c.Language = "en_US"
+				return save()
+			})
+		}(i)
+		go func(i int) {
+			defer wg.Done()
+			errs <- c.SaveAutoHistoryRetentionDays(7 + i%10)
+		}(i)
+		go func() {
+			defer wg.Done()
+			errs <- c.Save()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent config write failed: %v", err)
+		}
+	}
+
+	// Whatever the interleaving, the file holds a complete configuration and
+	// the published retention is the one on disk.
+	reloaded := &Config{}
+	if err := reloaded.Read(file, nil); err != nil {
+		t.Fatalf("read saved config failed: %v", err)
+	}
+	if !strings.HasPrefix(reloaded.SiteName, "site-") {
+		t.Errorf("site name was not persisted: %q", reloaded.SiteName)
+	}
+	if reloaded.AgentSecretKey != "none" {
+		t.Errorf("a concurrent save lost agent_secret_key: %q", reloaded.AgentSecretKey)
+	}
+	if got := reloaded.AutoHistoryRetentionDays(); got != c.AutoHistoryRetentionDays() {
+		t.Errorf("the saved retention %d does not match the published %d", got, c.AutoHistoryRetentionDays())
+	}
+}
+
+// An environment variable supplies the retention, the administrator turns the
+// automatic cleanup off, and the restart must not see the variable enable it
+// again: omitempty drops the cleared key, so the save writes an explicit 0
+// for a setting the environment provides (see saveLocked).
+func TestClearedServiceHistoryRetentionOverridesEnvironment(t *testing.T) {
+	t.Setenv("NZ_SERVICEHISTORYRETENTIONDAYS", "30")
+	file := newTempConfig(t, "agent_secret_key: none\njwt_secret_key: test\n")
+	t.Cleanup(func() { os.Remove(file) })
+
+	c := &Config{}
+	if err := c.Read(file, nil); err != nil {
+		t.Fatalf("read config failed: %v", err)
+	}
+	if c.AutoHistoryRetentionDays() != 30 {
+		t.Fatalf("the environment did not set the retention: got %d", c.AutoHistoryRetentionDays())
+	}
+
+	if err := c.SaveAutoHistoryRetentionDays(0); err != nil {
+		t.Fatalf("disabling the automatic cleanup failed: %v", err)
+	}
+	if c.AutoHistoryRetentionDays() != 0 {
+		t.Fatalf("the retention is still %d after disabling", c.AutoHistoryRetentionDays())
+	}
+
+	restarted := &Config{}
+	if err := restarted.Read(file, nil); err != nil {
+		t.Fatalf("read saved config failed: %v", err)
+	}
+	if restarted.AutoHistoryRetentionDays() != 0 || restarted.ServiceHistoryRetentionDays != 0 {
+		t.Errorf("the environment enabled the automatic cleanup again: mirror=%d field=%d",
+			restarted.AutoHistoryRetentionDays(), restarted.ServiceHistoryRetentionDays)
+	}
 }

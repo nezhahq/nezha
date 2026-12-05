@@ -324,3 +324,16 @@ msgstr "Недоступен"
 #: service/singleton/user.go:60
 msgid "user id not specified"
 msgstr "id пользователя не указан"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "режим сжатия должен быть online или restart"
+
+#: cmd/dashboard/controller/database.go:121
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr "срок хранения для автоматической очистки должен быть 0 или от %d до %d дней"
+
+#: cmd/dashboard/controller/database.go:129
+msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
+msgstr "недостаточно свободного места на диске для сжатия базы данных при перезапуске; ничего не удалено"

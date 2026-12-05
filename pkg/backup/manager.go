@@ -45,6 +45,11 @@ const (
 	listCacheTTL  = 30 * time.Second
 	backupTimeout = 30 * time.Minute
 	uploadRetries = 3
+	// databaseLockWait bounds how long a backup waits for the shared database
+	// lock: long enough for a service history cleanup or an incremental
+	// reclamation to finish, short enough to fail the job with ErrDatabaseBusy
+	// instead of sitting out the whole backup timeout.
+	databaseLockWait = 10 * time.Minute
 )
 
 var (
@@ -754,7 +759,7 @@ func (m *Manager) StartBackup(trigger Trigger, actor Actor) (BackupInfo, error) 
 		defer m.op.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), backupTimeout)
 		defer cancel()
-		info, err := m.runBackup(ctx, name, s)
+		info, err := m.runBackup(ctx, name, s, false)
 		m.finishJob(job, info, err)
 		m.audit.record(auditEntry{Action: "backup", Actor: actor, Name: name, SHA256: info.SHA256, Result: resultOf(err), Error: errString(err)})
 		if err != nil {
@@ -795,8 +800,37 @@ func (m *Manager) databaseSize(ctx context.Context) (int64, bool) {
 	return size, true
 }
 
-// runBackup takes the snapshot, encrypts it and uploads it. The caller holds m.op.
-func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (BackupInfo, error) {
+// lockDatabaseForSnapshot takes Options.DatabaseLock around the snapshot.
+// The snapshot copies the live database in one read transaction, so a
+// cleanup, compaction or maintenance rewriting the same SQLite file meanwhile
+// meets SQLite's busy timeout: whichever side asks for the lock then fails
+// with "database is locked" — the automatic service history cleanup silently
+// enough that only its job state and the log show it. Waiting serializes the
+// two instead. Apply already holds the lock when it takes the pre-restore
+// backup and passes held, so a restore does not deadlock on itself.
+func (m *Manager) lockDatabaseForSnapshot(ctx context.Context, held bool) (func(), error) {
+	lock := m.opts.DatabaseLock
+	if held || lock == nil {
+		return func() {}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, databaseLockWait)
+	defer cancel()
+	for {
+		if lock.TryLock() {
+			var once sync.Once
+			return func() { once.Do(lock.Unlock) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ErrDatabaseBusy
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// runBackup takes the snapshot, encrypts it and uploads it. The caller holds
+// m.op; databaseLockHeld says whether it also holds Options.DatabaseLock.
+func (m *Manager) runBackup(ctx context.Context, name string, s Settings, databaseLockHeld bool) (BackupInfo, error) {
 	created, trigger, _ := ParseName(name)
 	st, err := m.storage(s)
 	if err != nil {
@@ -805,22 +839,33 @@ func (m *Manager) runBackup(ctx context.Context, name string, s Settings) (Backu
 	if s.Encryption == nil {
 		return BackupInfo{}, ErrPasswordNotSet
 	}
+	// Held from the size estimate (it reads the live database too) until the
+	// snapshot is written, and released before the upload so a slow transfer
+	// does not block the periodic maintenance.
+	unlockDatabase, err := m.lockDatabaseForSnapshot(ctx, databaseLockHeld)
+	if err != nil {
+		return BackupInfo{}, err
+	}
 	// The snapshot and the encrypted file (at most as large as the
 	// snapshot, it is compressed) live next to the database until uploaded.
 	if size, ok := m.databaseSize(ctx); ok {
 		if err := m.EnsureSpace(2 * size); err != nil {
+			unlockDatabase()
 			return BackupInfo{}, err
 		}
 	}
 	tmp := filepath.Join(m.opts.DataDir, tmpDirName, name)
 	if err := os.MkdirAll(tmp, 0700); err != nil {
+		unlockDatabase()
 		return BackupInfo{}, err
 	}
 	defer os.RemoveAll(tmp)
 
 	dbPath := filepath.Join(tmp, FileDatabase)
-	if err := m.opts.Snapshot(ctx, dbPath); err != nil {
-		return BackupInfo{}, fmt.Errorf("database snapshot: %w", err)
+	snapErr := m.opts.Snapshot(ctx, dbPath)
+	unlockDatabase()
+	if snapErr != nil {
+		return BackupInfo{}, fmt.Errorf("database snapshot: %w", snapErr)
 	}
 	insp, err := inspectDatabase(dbPath)
 	if err != nil {

@@ -119,7 +119,12 @@ func activateFrontend(c *gin.Context) (any, error) {
 		} else {
 			user = &form.Path
 		}
-		return nil, singleton.Conf.CommitFrontendSelection(user, admin, singleton.Conf.Save)
+		// The write lock comes before frontendSelectionMu, as in PATCH
+		// /setting: Save under CommitFrontendSelection would take it in the
+		// opposite order and deadlock with a concurrent settings update.
+		return nil, singleton.Conf.WithWriteLock(func(save func() error) error {
+			return singleton.Conf.CommitFrontendSelection(user, admin, save)
+		})
 	}
 	return nil, errors.New("frontend is not installed for the selected role")
 }

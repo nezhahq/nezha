@@ -10,8 +10,7 @@ msgstr ""
 "POT-Creation-Date: 2026-12-03 13:17+0000\n"
 "PO-Revision-Date: 2025-01-31 07:10+0000\n"
 "Last-Translator: UUBulb <uub@kuzu.uk>\n"
-"Language-Team: Chinese (Simplified Han script) <https://hosted.weblate.org/"
-"projects/nezha/nezha-dashboard/zh_Hans/>\n"
+"Language-Team: Chinese (Simplified Han script) <https://hosted.weblate.org/projects/nezha/nezha-dashboard/zh_Hans/>\n"
 "Language: zh_CN\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -59,7 +58,8 @@ msgstr "告警 ID %d 不存在"
 #: cmd/dashboard/controller/permissions.go:554
 #: cmd/dashboard/controller/permissions.go:562
 #: cmd/dashboard/controller/server.go:76 cmd/dashboard/controller/server.go:86
-#: cmd/dashboard/controller/server.go:89 cmd/dashboard/controller/server.go:153
+#: cmd/dashboard/controller/server.go:89
+#: cmd/dashboard/controller/server.go:153
 #: cmd/dashboard/controller/server.go:159
 #: cmd/dashboard/controller/server.go:190
 #: cmd/dashboard/controller/server.go:295
@@ -242,8 +242,7 @@ msgstr "Region 过长"
 msgid ""
 "prefix may only contain letters, digits, '/', '_' and '-', must not start "
 "with '/' or contain '//'"
-msgstr ""
-"前缀只能包含字母、数字、'/'、'_' 和 '-'，不能以 '/' 开头，也不能包含 '//'"
+msgstr "前缀只能包含字母、数字、'/'、'_' 和 '-'，不能以 '/' 开头，也不能包含 '//'"
 
 #: cmd/dashboard/controller/backup.go:125
 msgid "endpoint must be an absolute URL such as https://s3.example.com"
@@ -347,7 +346,8 @@ msgstr "未上传备份文件"
 
 #: cmd/dashboard/controller/controller.go:293
 #: cmd/dashboard/controller/controller.go:361
-#: cmd/dashboard/controller/oauth2.go:82 cmd/dashboard/controller/oauth2.go:218
+#: cmd/dashboard/controller/oauth2.go:82
+#: cmd/dashboard/controller/oauth2.go:218
 #: cmd/dashboard/controller/oauth2.go:228
 #: cmd/dashboard/controller/oauth2.go:363
 #: cmd/dashboard/controller/server_group.go:186
@@ -383,8 +383,8 @@ msgstr "压缩方式必须是 none、online 或 restart"
 
 #: cmd/dashboard/controller/database.go:79
 msgid ""
-"the dashboard cannot restart itself, so it cannot compact the database while "
-"restarting"
+"the dashboard cannot restart itself, so it cannot compact the database while"
+" restarting"
 msgstr "面板无法自动重启，不能使用“重启时压缩”"
 
 #: cmd/dashboard/controller/ddns.go:71 cmd/dashboard/controller/ddns.go:132
@@ -406,11 +406,10 @@ msgstr "服务器未找到或仍未连接"
 #: cmd/dashboard/controller/login_origin.go:38
 msgid ""
 "Login was refused because the request Origin does not match the Host "
-"received by the dashboard. If you use a reverse proxy, make sure it forwards "
-"the original Host header, including the port."
+"received by the dashboard. If you use a reverse proxy, make sure it forwards"
+" the original Host header, including the port."
 msgstr ""
-"登录被拒绝：请求的 Origin 与面板收到的 Host 不一致。如果使用了反向代理，请确"
-"认它原样转发了浏览器的 Host 请求头（包括端口）。"
+"登录被拒绝：请求的 Origin 与面板收到的 Host 不一致。如果使用了反向代理，请确认它原样转发了浏览器的 Host 请求头（包括端口）。"
 
 #: cmd/dashboard/controller/nat.go:58 cmd/dashboard/controller/nat.go:63
 #: cmd/dashboard/controller/nat.go:127 cmd/dashboard/controller/nat.go:132
@@ -439,7 +438,8 @@ msgstr "通知方式 id 无效"
 msgid "group id %d does not exist"
 msgstr "组 id %d 不存在"
 
-#: cmd/dashboard/controller/oauth2.go:65 cmd/dashboard/controller/oauth2.go:140
+#: cmd/dashboard/controller/oauth2.go:65
+#: cmd/dashboard/controller/oauth2.go:140
 msgid "provider is required"
 msgstr "需要提供者"
 
@@ -447,7 +447,8 @@ msgstr "需要提供者"
 msgid "invalid OAuth action"
 msgstr "无效的 OAuth 操作"
 
-#: cmd/dashboard/controller/oauth2.go:88 cmd/dashboard/controller/oauth2.go:144
+#: cmd/dashboard/controller/oauth2.go:88
+#: cmd/dashboard/controller/oauth2.go:144
 #: cmd/dashboard/controller/oauth2.go:196
 msgid "provider not found"
 msgstr "未找到提供者"
@@ -511,7 +512,8 @@ msgstr "解析 %s 时发生错误：%v"
 msgid "too many rules, at most %d"
 msgstr "规则过多，最多 %d 条"
 
-#: cmd/dashboard/controller/server.go:84 cmd/dashboard/controller/server.go:129
+#: cmd/dashboard/controller/server.go:84
+#: cmd/dashboard/controller/server.go:129
 #, c-format
 msgid "server id %d does not exist"
 msgstr "服务器 id %d 不存在"
@@ -640,8 +642,7 @@ msgstr "TLS 证书将在 7 天内过期。过期时间为：%s"
 msgid ""
 "TLS certificate changed, old: issuer %s, expires at %s; new: issuer %s, "
 "expires at %s"
-msgstr ""
-"TLS 证书发生更改，旧值：颁发者 %s，过期日 %s；新值：颁发者 %s，过期日 %s"
+msgstr "TLS 证书发生更改，旧值：颁发者 %s，过期日 %s；新值：颁发者 %s，过期日 %s"
 
 #: service/singleton/servicesentinel.go:1096
 #, c-format
@@ -682,6 +683,21 @@ msgstr "故障"
 #: service/singleton/user.go:132
 msgid "user id not specified"
 msgstr "用户 ID 未指定"
+
+#: cmd/dashboard/controller/database.go:102
+msgid "vacuum mode must be online or restart"
+msgstr "压缩方式必须是 online 或 restart"
+
+#: cmd/dashboard/controller/database.go:121
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr "自动清理保留天数必须为 0 或在 %d 到 %d 之间"
+
+#: cmd/dashboard/controller/database.go:129
+msgid ""
+"not enough free disk space to compact the database while restarting; nothing"
+" was deleted"
+msgstr "磁盘剩余空间不足，无法在重启时压缩数据库；未删除任何数据"
 
 #~ msgid "timeout: no connection established"
 #~ msgstr "超时：无连接建立"
