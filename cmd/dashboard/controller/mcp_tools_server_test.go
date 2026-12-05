@@ -79,7 +79,8 @@ func TestServerList_OnlineOnlyFilter(t *testing.T) {
 
 	srv, _ := singleton.ServerShared.Get(7)
 	require.NotNil(t, srv)
-	srv.LastActive = time.Now()
+	lease := srv.AttachStateStream(serverEditStateStream{})
+	require.True(t, lease.UpdateState(&model.HostState{}, time.Now()))
 
 	tok, _ := mkToken(t, uid, []string{model.ScopeInventoryRead}, nil)
 	c, w := mcpCallCtx(t, tok, uid, jsonRPCRequest{

@@ -82,14 +82,18 @@ type serverRuntimeHolder struct {
 	// leaseMu serializes a state stream's updates, disconnect and replacement
 	// together with their side effects, which may wait for the database. It is
 	// taken before mu, which is never held across a side effect.
-	leaseMu        sync.Mutex
-	mu             sync.Mutex
-	canonical      *Server
-	stream         pb.NezhaService_ReportSystemStateServer
-	generation     uint64
-	state          *HostState
-	host           *Host
-	lastActive     time.Time
+	leaseMu    sync.Mutex
+	mu         sync.Mutex
+	canonical  *Server
+	stream     pb.NezhaService_ReportSystemStateServer
+	generation uint64
+	state      *HostState
+	host       *Host
+	lastActive time.Time
+	// reporting is true once a state stream has delivered a report and turns
+	// false when that stream ends, is revoked or the Agent restarts. A newly
+	// attached stream does not set it before its first accepted report.
+	reporting      bool
 	reportSequence uint64
 	prevIn         uint64
 	prevOut        uint64
@@ -172,6 +176,7 @@ func (handle RuntimeHandle) ApplyHostReport(host *Host, createdAt time.Time, per
 	holder.host = cloneHost(host)
 	holder.state = &HostState{}
 	holder.lastActive = time.Time{}
+	holder.reporting = false
 	holder.prevIn, holder.prevOut = 0, 0
 	canonical.Host = cloneHost(host)
 	canonical.State = &HostState{}
@@ -206,6 +211,7 @@ func (lease StateStreamLease) updateState(receiver *Server, state *HostState, la
 	canonical.LastActive = lastActive
 	lease.holder.state = cloneHostState(state)
 	lease.holder.lastActive = lastActive
+	lease.holder.reporting = true
 	if lease.holder.prevIn == 0 || lease.holder.prevOut == 0 {
 		lease.holder.prevIn = state.NetInTransfer
 		lease.holder.prevOut = state.NetOutTransfer
@@ -245,9 +251,10 @@ func (lease StateStreamLease) clear(receiver *Server, sideEffect func()) bool {
 		lease.holder.mu.Unlock()
 		return false
 	}
+	// LastActive is kept so offline servers still show when they last
+	// reported; RuntimeSnapshot.Reporting turns false here instead.
 	lease.holder.stream = nil
-	lease.holder.lastActive = time.Time{}
-	lease.holder.canonical.LastActive = time.Time{}
+	lease.holder.reporting = false
 	lease.holder.mu.Unlock()
 	if sideEffect != nil {
 		sideEffect()
@@ -370,10 +377,8 @@ func (s *Server) RevokeStateStream() {
 	defer holder.mu.Unlock()
 	holder.generation++
 	holder.stream = nil
-	holder.lastActive = time.Time{}
-	if holder.canonical != nil {
-		holder.canonical.LastActive = time.Time{}
-	}
+	// LastActive is kept for the same reason as in clear.
+	holder.reporting = false
 }
 
 func (s *Server) UpdateStateIfCurrent(lease StateStreamLease, state *HostState, lastActive time.Time) bool {
@@ -390,9 +395,17 @@ func (s *Server) ClearStateStreamIfCurrent(lease StateStreamLease) bool {
 
 // RuntimeSnapshot is a deep copy of the mutable runtime state.
 type RuntimeSnapshot struct {
-	State                   *HostState
-	Host                    *Host
-	LastActive              time.Time
+	State *HostState
+	Host  *Host
+	// LastActive is the time of the last accepted report. It is kept after the
+	// state stream ends so offline servers can still show when they last
+	// reported; use Reporting to tell whether that time is from a live stream.
+	LastActive time.Time
+	// Reporting reports whether LastActive comes from a state stream that is
+	// still live: it turns false as soon as the stream ends or is revoked (or
+	// the Agent restarts), and a reconnecting stream only sets it again with
+	// its first accepted report. Online and freshness checks must require it.
+	Reporting               bool
 	ReportSequence          uint64
 	PrevTransferInSnapshot  uint64
 	PrevTransferOutSnapshot uint64
@@ -420,7 +433,7 @@ func (s *Server) RuntimeSnapshot() RuntimeSnapshot {
 			holder.host = cloneHost(s.Host)
 		}
 	}
-	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut}
+	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, Reporting: holder.reporting, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut}
 }
 
 func (s *Server) SetTransferSnapshots(inbound, outbound uint64) bool {
