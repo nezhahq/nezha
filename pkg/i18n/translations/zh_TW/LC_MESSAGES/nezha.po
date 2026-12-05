@@ -707,3 +707,7 @@ msgstr "磁碟剩餘空間不足，無法在重新啟動時壓縮資料庫；未
 
 #~ msgid "timeout: agent connection not established"
 #~ msgstr "超時：agent 連線未建立"
+
+#: cmd/dashboard/controller/ddns.go:242
+msgid "unsupported DDNS provider"
+msgstr "不支援的 DDNS 供應商"
