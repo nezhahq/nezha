@@ -87,6 +87,49 @@ func TestAlertSentinelCountsOnlyFreshDistinctMetricReports(t *testing.T) {
 	}
 }
 
+func TestAlertSentinelDropsSamplesWhenReconnectingBeforeFirstReport(t *testing.T) {
+	oldStore, oldPrev, oldLast, oldCycle := alertsStore, alertsPrevState, alertsLastMetricSeq, AlertsCycleTransferStatsStore
+	alertsStore = map[uint64]map[uint64][]model.TimedAlertPoint{7: {1: nil}}
+	alertsPrevState = map[uint64]map[uint64]uint8{7: {}}
+	alertsLastMetricSeq = map[uint64]map[uint64]uint64{7: {}}
+	AlertsCycleTransferStatsStore = map[uint64]*model.CycleTransferStats{}
+	t.Cleanup(func() {
+		alertsStore, alertsPrevState, alertsLastMetricSeq, AlertsCycleTransferStatsStore = oldStore, oldPrev, oldLast, oldCycle
+	})
+
+	alert := &model.AlertRule{
+		Common: model.Common{ID: 7},
+		Rules:  []*model.Rule{{Type: "cpu", Max: 80, Duration: 100, Cover: model.RuleCoverAll}},
+	}
+	server := &model.Server{Common: model.Common{ID: 1}}
+	model.InitServer(server)
+	lease := server.AttachStateStream(alertTestStateStream{})
+	if !lease.UpdateState(&model.HostState{CPU: 99}, time.Now()) {
+		t.Fatal("state update rejected")
+	}
+	checkStatusForServer(alert, server)
+	if got := len(alertsStore[7][1]); got != 1 {
+		t.Fatalf("first report produced %d samples, want 1", got)
+	}
+	if !lease.Clear() {
+		t.Fatal("stream clear rejected")
+	}
+	// The Agent reconnects within the freshness window and has not reported
+	// on the new stream yet: the retained report is not fresh data.
+	newLease := server.AttachStateStream(alertTestStateStream{})
+	checkStatusForServer(alert, server)
+	if got := len(alertsStore[7][1]); got != 0 {
+		t.Fatalf("reconnect before first report retained %d samples, want 0", got)
+	}
+	if !newLease.UpdateState(&model.HostState{CPU: 99}, time.Now()) {
+		t.Fatal("reconnect state update rejected")
+	}
+	checkStatusForServer(alert, server)
+	if got := len(alertsStore[7][1]); got != 1 {
+		t.Fatalf("first report after reconnect produced %d samples, want 1", got)
+	}
+}
+
 func TestAlertNewIncidentNotMutedByEarlierInflightIncident(t *testing.T) {
 	oldCache, oldNotifications := Cache, NotificationShared
 	Cache = cache.New(time.Minute, time.Minute)

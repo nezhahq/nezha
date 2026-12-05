@@ -351,7 +351,7 @@ func checkStatusForServer(alert *model.AlertRule, server *model.Server) {
 		}
 	}
 	if metricRule {
-		if !runtime.Connected || runtime.LastActive.IsZero() || runtime.State == nil || time.Since(runtime.LastActive) > model.AlertSampleMaxAge || time.Since(runtime.LastActive) < 0 {
+		if !runtime.Reporting || runtime.LastActive.IsZero() || runtime.State == nil || time.Since(runtime.LastActive) > model.AlertSampleMaxAge || time.Since(runtime.LastActive) < 0 {
 			alertsStore[alert.ID][server.ID] = nil
 			return
 		}

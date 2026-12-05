@@ -133,7 +133,7 @@ func TestReportSystemState_HandlerOldStreamCannotClearNewerState(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, uint64(22), server.State.Uptime)
 	snapshot := server.RuntimeSnapshot()
-	require.False(t, snapshot.Connected)
+	require.False(t, snapshot.Reporting)
 	require.False(t, snapshot.LastActive.IsZero())
 }
 
@@ -204,6 +204,6 @@ func TestReportSystemState_CurrentCleanupClearsOnlineVisibilityKeepsLastActive(t
 
 	// Then
 	require.True(t, cleared)
-	require.False(t, server.RuntimeSnapshot().Connected)
+	require.False(t, server.RuntimeSnapshot().Reporting)
 	require.Equal(t, activeAt, server.LastActive)
 }

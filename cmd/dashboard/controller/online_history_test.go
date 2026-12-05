@@ -403,4 +403,15 @@ func TestGetServerOnlineHistoryKeepsLastActiveAfterDisconnect(t *testing.T) {
 	require.False(t, resp.CurrentlyOnline)
 	require.NotNil(t, resp.LastActive)
 	require.True(t, activeAt.Equal(*resp.LastActive))
+
+	// Reconnected but not reported yet: still offline.
+	next := visible.AttachStateStream(serverEditStateStream{})
+	resp, err = getServerOnlineHistory(onlineHistoryCtxAsMember(t, "1", ""))
+	require.NoError(t, err)
+	require.False(t, resp.CurrentlyOnline)
+
+	require.True(t, next.UpdateState(&model.HostState{}, time.Now()))
+	resp, err = getServerOnlineHistory(onlineHistoryCtxAsMember(t, "1", ""))
+	require.NoError(t, err)
+	require.True(t, resp.CurrentlyOnline)
 }

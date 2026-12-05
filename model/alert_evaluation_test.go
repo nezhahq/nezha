@@ -29,7 +29,7 @@ func TestAlertEvaluationDistinguishesUnknownFromBreach(t *testing.T) {
 	// sentinel enforces freshness and must not count this value after
 	// disconnect; Connected is what tells it the stream has ended.
 	snapshot := server.RuntimeSnapshot()
-	if snapshot.Connected {
+	if snapshot.Reporting {
 		t.Fatal("disconnect did not clear online visibility")
 	}
 	if snapshot.LastActive.IsZero() {
@@ -38,6 +38,18 @@ func TestAlertEvaluationDistinguishesUnknownFromBreach(t *testing.T) {
 	offline := &Rule{Type: "offline", Cover: RuleCoverAll}
 	if passed, known := offline.Evaluate(nil, server, nil); passed || !known {
 		t.Fatalf("offline rule right after disconnect = (%v, %v), want known breach", passed, known)
+	}
+	// Reconnecting within the freshness window must not revive the retained
+	// report: the server stays offline until the new stream reports.
+	next := server.AttachStateStream(runtimeOwnershipStream{})
+	if passed, known := offline.Evaluate(nil, server, nil); passed || !known {
+		t.Fatalf("offline rule after reconnect before first report = (%v, %v), want known breach", passed, known)
+	}
+	if !next.UpdateState(&HostState{CPU: 1}, time.Now()) {
+		t.Fatal("reconnect state update rejected")
+	}
+	if passed, known := offline.Evaluate(nil, server, nil); !passed || !known {
+		t.Fatalf("offline rule after first report = (%v, %v), want known online", passed, known)
 	}
 }
 
