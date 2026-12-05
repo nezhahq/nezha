@@ -2,7 +2,6 @@ package singleton
 
 import (
 	"log"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -151,8 +150,8 @@ func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot) model.S
 	row := model.ServerSnapshot{
 		ServerID:        serverID,
 		CountryCode:     runtime.CountryCode,
-		PrevTransferIn:  clampToInt64(runtime.PrevTransferInSnapshot),
-		PrevTransferOut: clampToInt64(runtime.PrevTransferOutSnapshot),
+		PrevTransferIn:  int64(runtime.PrevTransferInSnapshot),
+		PrevTransferOut: int64(runtime.PrevTransferOutSnapshot),
 		Revision:        runtime.Revision,
 		UpdatedAt:       time.Now().UTC(),
 	}
@@ -162,23 +161,11 @@ func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot) model.S
 		}
 	}
 	if runtime.State != nil {
-		// The transfer totals are limited like the snapshots taken from them,
-		// so that the traffic between them stays the same or shrinks, never
-		// grows, through a restore.
-		state := *runtime.State
-		state.NetInTransfer = clampToInt64(state.NetInTransfer)
-		state.NetOutTransfer = clampToInt64(state.NetOutTransfer)
-		if b, err := json.Marshal(&state); err == nil {
+		if b, err := json.Marshal(runtime.State); err == nil {
 			row.State = string(b)
 		}
 	}
 	return row
-}
-
-// clampToInt64 keeps a counter within what SQLite stores: database/sql
-// refuses uint64 values with the high bit set.
-func clampToInt64(v uint64) uint64 {
-	return min(v, math.MaxInt64)
 }
 
 // upsertServerSnapshots writes rows, replacing only stored rows with a lower
@@ -266,8 +253,8 @@ func restoreServerSnapshot(s *model.Server, row model.ServerSnapshot) {
 	s.Host = &host
 	s.State = &state
 	s.GeoIP = &model.GeoIP{CountryCode: row.CountryCode}
-	s.PrevTransferInSnapshot = row.PrevTransferIn
-	s.PrevTransferOutSnapshot = row.PrevTransferOut
+	s.PrevTransferInSnapshot = uint64(row.PrevTransferIn)
+	s.PrevTransferOutSnapshot = uint64(row.PrevTransferOut)
 }
 
 // DeleteServerSnapshots removes the snapshots of deleted servers, after the

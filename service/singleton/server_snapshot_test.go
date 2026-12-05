@@ -2,7 +2,6 @@ package singleton
 
 import (
 	"errors"
-	"math"
 	"sync"
 	"testing"
 	"time"
@@ -314,7 +313,7 @@ func TestServerSnapshotWriteDuringFailedHourlyRecord(t *testing.T) {
 
 	var row model.ServerSnapshot
 	require.NoError(t, DB.First(&row, "server_id = ?", 1).Error)
-	require.Equal(t, [2]uint64{100, 10}, [2]uint64{row.PrevTransferIn, row.PrevTransferOut})
+	require.Equal(t, [2]uint64{100, 10}, [2]uint64{uint64(row.PrevTransferIn), uint64(row.PrevTransferOut)})
 	in, _ := recordedTransfer(t)
 	require.Zero(t, in)
 
@@ -422,13 +421,13 @@ func TestServerSnapshotOutOfRangeCountersAreIsolated(t *testing.T) {
 	reportState(t, leases[bigTotals], bigTotals, model.HostState{NetInTransfer: huge + 150, NetOutTransfer: huge + 15})
 	reportState(t, leases[bigDelta], bigDelta, model.HostState{NetInTransfer: huge + 100, NetOutTransfer: huge + 10})
 
-	// Snapshots: all are written, counters within what SQLite stores.
+	// Snapshots: all are written, counters beyond 2^63 included.
 	ServerSnapshotShared.Flush(false)
 	var rows []model.ServerSnapshot
 	require.NoError(t, DB.Order("server_id").Find(&rows).Error)
 	require.Len(t, rows, 3)
-	require.Equal(t, uint64(100), rows[0].PrevTransferIn)
-	require.Equal(t, uint64(math.MaxInt64), rows[1].PrevTransferIn)
+	require.Equal(t, uint64(100), uint64(rows[0].PrevTransferIn))
+	require.Equal(t, huge+100, uint64(rows[1].PrevTransferIn), "stored without loss")
 
 	// Hourly record: bigDelta's traffic cannot be stored; the others' is, and
 	// their snapshots move on.
@@ -441,7 +440,7 @@ func TestServerSnapshotOutOfRangeCountersAreIsolated(t *testing.T) {
 	require.Equal(t, uint64(300), normal.RuntimeSnapshot().PrevTransferInSnapshot)
 	var row model.ServerSnapshot
 	require.NoError(t, DB.First(&row, "server_id = ?", 1).Error)
-	require.Equal(t, uint64(300), row.PrevTransferIn)
+	require.Equal(t, uint64(300), uint64(row.PrevTransferIn))
 	require.Equal(t, uint64(100), bigDelta.RuntimeSnapshot().PrevTransferInSnapshot, "not moved without its record")
 
 	// And it keeps going.
@@ -457,7 +456,8 @@ func TestServerSnapshotOutOfRangeCountersAreIsolated(t *testing.T) {
 	restartDashboard(t)
 	restored, ok := ServerShared.Get(2)
 	require.True(t, ok)
-	require.Equal(t, uint64(math.MaxInt64), restored.RuntimeSnapshot().State.NetInTransfer)
+	require.Equal(t, huge+150, restored.RuntimeSnapshot().State.NetInTransfer)
+	require.Equal(t, huge+150, restored.RuntimeSnapshot().PrevTransferInSnapshot)
 	countRecorded := func() int64 {
 		var n int64
 		require.NoError(t, DB.Model(&model.Transfer{}).Where("server_id IN ?", []uint64{1, 2}).Count(&n).Error)
@@ -468,9 +468,11 @@ func TestServerSnapshotOutOfRangeCountersAreIsolated(t *testing.T) {
 	require.Equal(t, before, countRecorded())
 }
 
-// Totals beyond what SQLite stores, already settled (the transfer snapshots
-// equal the state): after a restore without new reports there is no traffic.
-func TestServerSnapshotSettledOutOfRangeTotalsRestoreWithoutTraffic(t *testing.T) {
+// Totals beyond 2^63, already settled (the transfer snapshots equal the
+// state), survive a restore unchanged: without new reports, with the same
+// totals reported again, and with a small growth, the traffic is exactly what
+// the Agent counted since.
+func TestServerSnapshotSettledLargeTotalsRoundTrip(t *testing.T) {
 	setupServerSnapshotTest(t)
 	s := restartDashboard(t)
 	const huge = uint64(1) << 63
@@ -484,10 +486,22 @@ func TestServerSnapshotSettledOutOfRangeTotalsRestoreWithoutTraffic(t *testing.T
 	restored := restartDashboard(t)
 	advance, _, ok := restored.PeekTransferAdvance()
 	require.True(t, ok)
-	require.Zero(t, advance.DeltaIn)
+	require.Zero(t, advance.DeltaIn, "before the first report")
+	require.Zero(t, advance.DeltaOut)
+
+	reportHost(t, restored, model.Host{BootTime: 1000})
+	lease = restored.AttachStateStream(&fakeStateStream{})
+	reportState(t, lease, restored, model.HostState{NetInTransfer: huge, NetOutTransfer: huge + 1})
+	advance, _, _ = restored.PeekTransferAdvance()
+	require.Zero(t, advance.DeltaIn, "the same totals reported again")
 	require.Zero(t, advance.DeltaOut)
 	RecordTransferHourlyUsage(restored)
 	in, out := recordedTransfer(t)
 	require.Zero(t, in)
 	require.Zero(t, out)
+
+	reportState(t, lease, restored, model.HostState{NetInTransfer: huge + 5, NetOutTransfer: huge + 3})
+	RecordTransferHourlyUsage(restored)
+	in, out = recordedTransfer(t)
+	require.Equal(t, [2]uint64{5, 2}, [2]uint64{in, out}, "a small growth")
 }

@@ -11,12 +11,15 @@ import "time"
 // Revision orders the writes: an update only replaces a row with a lower
 // revision, so a snapshot taken earlier can never overwrite a later one.
 type ServerSnapshot struct {
-	ServerID        uint64 `gorm:"primaryKey;autoIncrement:false"`
-	Host            string // JSON of Host
-	State           string // JSON of HostState
-	CountryCode     string
-	PrevTransferIn  uint64
-	PrevTransferOut uint64
+	ServerID    uint64 `gorm:"primaryKey;autoIncrement:false"`
+	Host        string // JSON of Host
+	State       string // JSON of HostState
+	CountryCode string
+	// The transfer snapshots are unsigned 64-bit counters stored with the
+	// same 64 bits as SQLite's signed integers (database/sql refuses uint64
+	// values with the high bit set); convert them back with uint64().
+	PrevTransferIn  int64
+	PrevTransferOut int64
 	Revision        uint64
 	UpdatedAt       time.Time `gorm:"autoUpdateTime:false"`
 }
