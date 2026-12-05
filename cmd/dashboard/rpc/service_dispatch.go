@@ -45,7 +45,7 @@ func DispatchTask(serviceSentinelDispatchBus <-chan *model.Service) {
 				if !canSendTaskToServer(task, server) {
 					continue
 				}
-				if err := server.QueueTaskGuarded(probe, singleton.ServerTaskAdmission(server.ID, task.UserID)); err != nil && !errors.Is(err, model.ErrTaskStreamOffline) {
+				if err := server.QueueTaskGuarded(probe, singleton.ServerTaskAdmission(server.ID, task.UserID)); err != nil && !quietTaskQueueError(err) {
 					log.Printf("NEZHA>> DispatchTask send error (server=%d): %v", id, err)
 				}
 			}
@@ -57,7 +57,7 @@ func DispatchTask(serviceSentinelDispatchBus <-chan *model.Service) {
 				if !canSendTaskToServer(task, server) {
 					continue
 				}
-				if err := server.QueueTaskGuarded(probe, singleton.ServerTaskAdmission(server.ID, task.UserID)); err != nil && !errors.Is(err, model.ErrTaskStreamOffline) {
+				if err := server.QueueTaskGuarded(probe, singleton.ServerTaskAdmission(server.ID, task.UserID)); err != nil && !quietTaskQueueError(err) {
 					log.Printf("NEZHA>> DispatchTask send error (server=%d): %v", id, err)
 				}
 			}
@@ -72,11 +72,17 @@ func DispatchKeepalive() {
 			if s == nil {
 				continue
 			}
-			if err := s.QueueTask(&proto.Task{Type: model.TaskTypeKeepalive}); err != nil && !errors.Is(err, model.ErrTaskStreamOffline) {
+			if err := s.QueueTask(&proto.Task{Type: model.TaskTypeKeepalive}); err != nil && !quietTaskQueueError(err) {
 				log.Printf("NEZHA>> Keepalive send error (server=%d): %v", s.ID, err)
 			}
 		}
 	})
+}
+
+// quietTaskQueueError reports errors the caller does not log: an offline agent
+// is expected, and a full queue is logged by the queue itself, aggregated.
+func quietTaskQueueError(err error) bool {
+	return errors.Is(err, model.ErrTaskStreamOffline) || errors.Is(err, model.ErrTaskQueueFull)
 }
 
 func canSendTaskToServer(task *model.Service, server *model.Server) bool {
