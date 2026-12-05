@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -95,7 +96,6 @@ type queuedAgentTask struct {
 type agentTaskQueue struct {
 	items    []queuedAgentTask
 	capacity int
-	logs     [agentTaskLogKindCount]agentTaskLogBucket
 }
 
 type agentTaskQueues [agentTaskQueueKindCount]agentTaskQueue
@@ -120,6 +120,7 @@ var (
 
 type agentTaskLogBucket struct {
 	pending   int
+	capacity  int
 	since     time.Time
 	lastLog   time.Time
 	scheduled bool
@@ -128,12 +129,13 @@ type agentTaskLogBucket struct {
 
 // record counts one event and reports whether the caller must schedule the
 // flush, and after how long. The caller holds queueMu.
-func (b *agentTaskLogBucket) record(now time.Time, err error, burstDelay, interval time.Duration) (time.Duration, bool) {
+func (b *agentTaskLogBucket) record(now time.Time, err error, capacity int, burstDelay, interval time.Duration) (time.Duration, bool) {
 	if b.pending == 0 {
 		b.since = now
 	}
 	b.pending++
 	b.lastErr = err
+	b.capacity = capacity
 	if b.scheduled {
 		return 0, false
 	}
@@ -147,11 +149,38 @@ func (b *agentTaskLogBucket) record(now time.Time, err error, burstDelay, interv
 	return delay, true
 }
 
-func (b *agentTaskLogBucket) take(now time.Time) (int, time.Duration, error) {
-	count, window, err := b.pending, now.Sub(b.since), b.lastErr
+func (b *agentTaskLogBucket) take(now time.Time) (int, int, time.Duration, error) {
+	count, capacity, window, err := b.pending, b.capacity, now.Sub(b.since), b.lastErr
 	b.pending, b.scheduled, b.lastErr = 0, false, nil
 	b.lastLog = now
-	return count, window, err
+	return count, capacity, window, err
+}
+
+// agentTaskLogState holds the log aggregation of one server. It outlives the
+// task stream, so an agent that reconnects keeps its rate-limit window and a
+// summary still pending for the previous stream is merged into the same line.
+type agentTaskLogState struct {
+	mu      sync.Mutex
+	buckets [agentTaskQueueKindCount][agentTaskLogKindCount]agentTaskLogBucket
+}
+
+var agentTaskLogStates struct {
+	mu     sync.Mutex
+	server map[uint64]*agentTaskLogState
+}
+
+func agentTaskLogStateFor(serverID uint64) *agentTaskLogState {
+	agentTaskLogStates.mu.Lock()
+	defer agentTaskLogStates.mu.Unlock()
+	if agentTaskLogStates.server == nil {
+		agentTaskLogStates.server = make(map[uint64]*agentTaskLogState)
+	}
+	state := agentTaskLogStates.server[serverID]
+	if state == nil {
+		state = &agentTaskLogState{}
+		agentTaskLogStates.server[serverID] = state
+	}
+	return state
 }
 
 func newTaskStreamHolder(stream pb.NezhaService_RequestTaskServer, serverID uint64) *taskStreamHolder {
@@ -160,6 +189,7 @@ func newTaskStreamHolder(stream pb.NezhaService_RequestTaskServer, serverID uint
 		sendPermit: make(chan struct{}, 1),
 		failed:     make(chan struct{}),
 		serverID:   serverID,
+		logState:   agentTaskLogStateFor(serverID),
 		logf:       agentTaskLogf,
 		logBurst:   agentTaskLogBurstDelay,
 		logEvery:   agentTaskLogInterval,
@@ -347,22 +377,24 @@ func (holder *taskStreamHolder) record(kind agentTaskQueueKind, logKind agentTas
 }
 
 func (holder *taskStreamHolder) recordLocked(kind agentTaskQueueKind, logKind agentTaskLogKind, err error) {
-	delay, schedule := holder.queues[kind].logs[logKind].record(time.Now(), err, holder.logBurst, holder.logEvery)
+	state := holder.logState
+	state.mu.Lock()
+	delay, schedule := state.buckets[kind][logKind].record(time.Now(), err, holder.queues[kind].capacity, holder.logBurst, holder.logEvery)
+	state.mu.Unlock()
 	if schedule {
-		time.AfterFunc(delay, func() { holder.flushLog(kind, logKind) })
+		serverID, logf := holder.serverID, holder.logf
+		time.AfterFunc(delay, func() { state.flush(serverID, kind, logKind, logf) })
 	}
 }
 
-func (holder *taskStreamHolder) flushLog(kind agentTaskQueueKind, logKind agentTaskLogKind) {
-	holder.queueMu.Lock()
-	queue := &holder.queues[kind]
-	capacity := queue.capacity
-	count, window, err := queue.logs[logKind].take(time.Now())
-	holder.queueMu.Unlock()
+func (state *agentTaskLogState) flush(serverID uint64, kind agentTaskQueueKind, logKind agentTaskLogKind, logf func(string, ...any)) {
+	state.mu.Lock()
+	count, capacity, window, err := state.buckets[kind][logKind].take(time.Now())
+	state.mu.Unlock()
 	if count == 0 {
 		return
 	}
-	holder.logf("%s", agentTaskLogMessage(holder.serverID, kind, logKind, capacity, count, window, err))
+	logf("%s", agentTaskLogMessage(serverID, kind, logKind, capacity, count, window, err))
 }
 
 func agentTaskLogMessage(serverID uint64, kind agentTaskQueueKind, logKind agentTaskLogKind, capacity, count int, window time.Duration, err error) string {

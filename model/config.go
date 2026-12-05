@@ -203,6 +203,9 @@ func (c *Config) Read(path string, frontendTemplates []FrontendTemplate) error {
 		}
 	}
 
+	if err := validateAgentTaskQueueRaw(c.k.Raw()); err != nil {
+		return err
+	}
 	err = c.k.UnmarshalWithConf("", c, koanfConf(c))
 	if err != nil {
 		return err

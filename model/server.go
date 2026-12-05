@@ -79,6 +79,7 @@ type taskStreamHolder struct {
 	// serverID and the log settings identify and rate-limit this stream's
 	// delivery logs; they are fixed when the stream is published.
 	serverID uint64
+	logState *agentTaskLogState
 	logf     func(format string, v ...any)
 	logBurst time.Duration
 	logEvery time.Duration

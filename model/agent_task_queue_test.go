@@ -51,6 +51,11 @@ func captureAgentTaskLogs(t *testing.T, burst, interval time.Duration) *captured
 	captured := &capturedAgentTaskLogs{}
 	prevLogf, prevBurst, prevInterval := agentTaskLogf, agentTaskLogBurstDelay, agentTaskLogInterval
 	agentTaskLogf, agentTaskLogBurstDelay, agentTaskLogInterval = captured.printf, burst, interval
+	// Start every test with fresh per-server windows; timers of earlier tests
+	// keep their own state and log function.
+	agentTaskLogStates.mu.Lock()
+	agentTaskLogStates.server = nil
+	agentTaskLogStates.mu.Unlock()
 	t.Cleanup(func() {
 		agentTaskLogf, agentTaskLogBurstDelay, agentTaskLogInterval = prevLogf, prevBurst, prevInterval
 	})
@@ -306,6 +311,45 @@ func TestAgentTaskQueueFullLogIsAggregatedPerQueue(t *testing.T) {
 	require.Contains(t, logs.snapshot()[1], "dropped 5 task(s)")
 }
 
+func TestAgentTaskQueueFullLogKeepsWindowAcrossReconnects(t *testing.T) {
+	logs := captureAgentTaskLogs(t, 50*time.Millisecond, 300*time.Millisecond)
+	setAgentTaskQueueCapacitiesForTest(t, AgentTaskQueueConf{ProbeCapacity: MinAgentProbeQueueCapacity})
+	server := &Server{}
+	server.ID = 21
+	var streams []*gatedTaskStream
+	defer func() {
+		for _, stream := range streams {
+			close(stream.release)
+		}
+	}()
+	// connect publishes a new stream for the same server, fills its probe
+	// queue and drops one more probe.
+	connect := func() {
+		stream := newGatedTaskStream()
+		streams = append(streams, stream)
+		server.SetTaskStream(stream)
+		require.NoError(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}))
+		<-stream.entered
+		for range MinAgentProbeQueueCapacity {
+			require.NoError(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}))
+		}
+		require.ErrorIs(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}), ErrTaskQueueFull)
+	}
+
+	// The summary still pending for the old stream also covers the new one.
+	connect()
+	connect()
+	require.Eventually(t, func() bool { return len(logs.snapshot()) == 1 }, 200*time.Millisecond, time.Millisecond)
+	require.Contains(t, logs.snapshot()[0], "server=21 queue=probe depth=16/16, dropped 2 task(s)")
+
+	// A reconnect after the line was written does not open a new window.
+	connect()
+	time.Sleep(100 * time.Millisecond)
+	require.Len(t, logs.snapshot(), 1, "a reconnecting agent must not bypass the rate limit")
+	require.Eventually(t, func() bool { return len(logs.snapshot()) == 2 }, 500*time.Millisecond, time.Millisecond)
+	require.Contains(t, logs.snapshot()[1], "server=21 queue=probe depth=16/16, dropped 1 task(s)")
+}
+
 func TestAgentTaskLogMessages(t *testing.T) {
 	command := agentTaskLogMessage(3, agentTaskQueueCommand, agentTaskLogFull, 32, 4, 61*time.Second, nil)
 	require.Equal(t, "NEZHA>> agent task queue full: server=3 queue=command depth=32/32, dropped 4 task(s) in the last 1m1s. Scheduled commands that fire at the same moment exceed the per-agent queue; raise agent_task_queue.command_capacity in config.yaml (or NZ_AGENTTASKQUEUE_COMMANDCAPACITY) and restart the dashboard.", command)
@@ -350,6 +394,18 @@ func TestAgentTaskQueueConfig(t *testing.T) {
 			errFragments: []string{"agent_task_queue.probe_capacity", "16-4096"}},
 		{name: "NegativeCommand", yaml: "agent_task_queue:\n  command_capacity: -1\n",
 			errFragments: []string{"agent_task_queue.command_capacity", "NZ_AGENTTASKQUEUE_COMMANDCAPACITY", "4-1024", "default 32"}},
+		{name: "FractionAboveRange", yaml: "agent_task_queue:\n  probe_capacity: 4096.5\n",
+			errFragments: []string{"agent_task_queue.probe_capacity", "NZ_AGENTTASKQUEUE_PROBECAPACITY", "4096.5", "not an integer", "16-4096"}},
+		{name: "FractionNearZero", yaml: "agent_task_queue:\n  command_capacity: 0.5\n",
+			errFragments: []string{"agent_task_queue.command_capacity", "NZ_AGENTTASKQUEUE_COMMANDCAPACITY", "0.5", "not an integer", "4-1024"}},
+		{name: "FractionInRange", yaml: "agent_task_queue:\n  probe_capacity: 512.25\n",
+			errFragments: []string{"agent_task_queue.probe_capacity", "512.25", "not an integer"}},
+		{name: "EnvironmentFraction", env: map[string]string{"NZ_AGENTTASKQUEUE_PROBECAPACITY": "256.5"},
+			errFragments: []string{"agent_task_queue.probe_capacity", "NZ_AGENTTASKQUEUE_PROBECAPACITY", "256.5", "not an integer"}},
+		{name: "EnvironmentNotANumber", env: map[string]string{"NZ_AGENTTASKQUEUE_COMMANDCAPACITY": "many"},
+			errFragments: []string{"agent_task_queue.command_capacity", "NZ_AGENTTASKQUEUE_COMMANDCAPACITY", "not an integer"}},
+		{name: "WholeFloat", yaml: "agent_task_queue:\n  probe_capacity: 1024.0\n", probe: 1024, cmd: 32},
+		{name: "EmptyValue", yaml: "agent_task_queue:\n  probe_capacity:\n", probe: 256, cmd: 32},
 		{name: "EnvironmentTooLarge", env: map[string]string{"NZ_AGENTTASKQUEUE_COMMANDCAPACITY": "2048"},
 			errFragments: []string{"agent_task_queue.command_capacity", "NZ_AGENTTASKQUEUE_COMMANDCAPACITY", "2048"}},
 	} {
