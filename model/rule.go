@@ -159,7 +159,7 @@ func (u *Rule) EvaluateRuntime(cycleTransferStats *CycleTransferStats, server *S
 
 	var src float64
 	if u.IsOfflineRule() {
-		return !runtime.LastActive.IsZero() && time.Since(runtime.LastActive) <= 6*time.Second, true
+		return runtime.Connected && !runtime.LastActive.IsZero() && time.Since(runtime.LastActive) <= 6*time.Second, true
 	}
 	if runtime.State == nil {
 		return true, false

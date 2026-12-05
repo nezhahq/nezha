@@ -245,9 +245,9 @@ func (lease StateStreamLease) clear(receiver *Server, sideEffect func()) bool {
 		lease.holder.mu.Unlock()
 		return false
 	}
+	// LastActive is kept so offline servers still show when they last
+	// reported; RuntimeSnapshot.Connected turns false here instead.
 	lease.holder.stream = nil
-	lease.holder.lastActive = time.Time{}
-	lease.holder.canonical.LastActive = time.Time{}
 	lease.holder.mu.Unlock()
 	if sideEffect != nil {
 		sideEffect()
@@ -370,10 +370,7 @@ func (s *Server) RevokeStateStream() {
 	defer holder.mu.Unlock()
 	holder.generation++
 	holder.stream = nil
-	holder.lastActive = time.Time{}
-	if holder.canonical != nil {
-		holder.canonical.LastActive = time.Time{}
-	}
+	// LastActive is kept for the same reason as in clear.
 }
 
 func (s *Server) UpdateStateIfCurrent(lease StateStreamLease, state *HostState, lastActive time.Time) bool {
@@ -390,9 +387,15 @@ func (s *Server) ClearStateStreamIfCurrent(lease StateStreamLease) bool {
 
 // RuntimeSnapshot is a deep copy of the mutable runtime state.
 type RuntimeSnapshot struct {
-	State                   *HostState
-	Host                    *Host
-	LastActive              time.Time
+	State *HostState
+	Host  *Host
+	// LastActive is the time of the last accepted report. It is kept after the
+	// state stream ends so offline servers can still show when they last
+	// reported; use Connected to tell whether that stream is still open.
+	LastActive time.Time
+	// Connected reports whether a ReportSystemState stream currently owns the
+	// runtime. It turns false as soon as the stream ends or is revoked.
+	Connected               bool
 	ReportSequence          uint64
 	PrevTransferInSnapshot  uint64
 	PrevTransferOutSnapshot uint64
@@ -420,7 +423,7 @@ func (s *Server) RuntimeSnapshot() RuntimeSnapshot {
 			holder.host = cloneHost(s.Host)
 		}
 	}
-	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut}
+	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, Connected: holder.stream != nil, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut}
 }
 
 func (s *Server) SetTransferSnapshots(inbound, outbound uint64) bool {

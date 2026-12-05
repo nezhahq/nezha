@@ -137,7 +137,7 @@ func handleServerList(c *gin.Context, raw json.RawMessage) (any, error) {
 			continue
 		}
 		runtime := s.RuntimeSnapshot()
-		online := !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) < onlineWindow
+		online := runtime.Connected && !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) < onlineWindow
 		if args.OnlineOnly && !online {
 			continue
 		}

@@ -25,10 +25,19 @@ func TestAlertEvaluationDistinguishesUnknownFromBreach(t *testing.T) {
 	if !lease.Clear() {
 		t.Fatal("stream clear rejected")
 	}
-	// The raw metric remains available for historical display. The sentinel
-	// enforces freshness and must not count this value after disconnect.
-	if !server.RuntimeSnapshot().LastActive.IsZero() {
+	// The raw metric and report time remain available for display. The
+	// sentinel enforces freshness and must not count this value after
+	// disconnect; Connected is what tells it the stream has ended.
+	snapshot := server.RuntimeSnapshot()
+	if snapshot.Connected {
 		t.Fatal("disconnect did not clear online visibility")
+	}
+	if snapshot.LastActive.IsZero() {
+		t.Fatal("disconnect discarded the last report time")
+	}
+	offline := &Rule{Type: "offline", Cover: RuleCoverAll}
+	if passed, known := offline.Evaluate(nil, server, nil); passed || !known {
+		t.Fatalf("offline rule right after disconnect = (%v, %v), want known breach", passed, known)
 	}
 }
 

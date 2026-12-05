@@ -59,7 +59,9 @@ func TestServerRuntimeOwnership_oldLeaseMutatesCanonicalAfterReplacement(t *test
 	require.Equal(t, time.Unix(7, 0), snapshot.LastActive)
 	require.False(t, old.ClearStateStreamIfCurrent(lease))
 	require.True(t, newServer.ClearStateStreamIfCurrent(lease))
-	require.True(t, newServer.RuntimeSnapshot().LastActive.IsZero())
+	snapshot = newServer.RuntimeSnapshot()
+	require.False(t, snapshot.Connected)
+	require.Equal(t, time.Unix(7, 0), snapshot.LastActive)
 }
 
 func TestServerRuntimeOwnership_leaseMutatesCanonicalWithoutReceiver(t *testing.T) {
@@ -458,8 +460,36 @@ func TestServerRuntimeOwnership_revokedLeaseCannotMutateRuntime(t *testing.T) {
 	require.False(t, lease.Clear())
 	snapshot := server.RuntimeSnapshot()
 	require.Equal(t, uint64(1), snapshot.State.Uptime)
-	require.True(t, snapshot.LastActive.IsZero())
+	require.False(t, snapshot.Connected)
+	require.Equal(t, time.Unix(1, 0), snapshot.LastActive)
 
 	replacement := server.AttachStateStream(runtimeOwnershipStream{})
 	require.True(t, replacement.UpdateState(&HostState{Uptime: 3}, time.Unix(3, 0)))
+}
+
+func TestServerRuntimeOwnership_endedStreamKeepsLastActive(t *testing.T) {
+	for name, end := range map[string]func(*Server, StateStreamLease){
+		"disconnect": func(_ *Server, lease StateStreamLease) { require.True(t, lease.Clear()) },
+		"revoke":     func(server *Server, _ StateStreamLease) { server.RevokeStateStream() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := &Server{}
+			InitServer(server)
+			lease := server.AttachStateStream(runtimeOwnershipStream{})
+			require.True(t, lease.UpdateState(&HostState{Uptime: 1}, time.Unix(1, 0)))
+			require.True(t, server.RuntimeSnapshot().Connected)
+
+			end(server, lease)
+
+			snapshot := server.RuntimeSnapshot()
+			require.False(t, snapshot.Connected)
+			require.Equal(t, time.Unix(1, 0), snapshot.LastActive)
+			require.Equal(t, time.Unix(1, 0), server.LastActive)
+
+			next := server.AttachStateStream(runtimeOwnershipStream{})
+			require.True(t, server.RuntimeSnapshot().Connected)
+			require.True(t, next.UpdateState(&HostState{Uptime: 2}, time.Unix(2, 0)))
+			require.Equal(t, time.Unix(2, 0), server.RuntimeSnapshot().LastActive)
+		})
+	}
 }
