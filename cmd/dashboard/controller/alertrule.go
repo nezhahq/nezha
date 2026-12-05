@@ -65,6 +65,11 @@ func createAlertRule(c *gin.Context) (uint64, error) {
 	r.TriggerMode = arf.TriggerMode
 	r.Enable = &enable
 
+	// Before normalization, which drops unknown task IDs and so let them
+	// through while another user's were refused.
+	if err := checkTriggerTaskReferences(c, nil, r.FailTriggerTasks, r.RecoverTriggerTasks); err != nil {
+		return 0, err
+	}
 	if err := validateRule(c, &r); err != nil {
 		return 0, err
 	}
@@ -103,12 +108,14 @@ func updateAlertRule(c *gin.Context) (any, error) {
 
 	var r model.AlertRule
 	if err := singleton.DB.First(&r, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("alert id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("alert id %d does not exist", id))
 	}
 
 	if !r.HasPermission(c) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
+	// Trigger tasks deleted since they were stored stay accepted.
+	storedTriggerTasks := slices.Concat(r.FailTriggerTasks, r.RecoverTriggerTasks)
 
 	r.Name = arf.Name
 	r.Rules = arf.Rules
@@ -119,6 +126,11 @@ func updateAlertRule(c *gin.Context) (any, error) {
 	r.TriggerMode = arf.TriggerMode
 	r.Enable = &enable
 
+	// Before normalization, which drops unknown task IDs and so let them
+	// through while another user's were refused.
+	if err := checkTriggerTaskReferences(c, storedTriggerTasks, r.FailTriggerTasks, r.RecoverTriggerTasks); err != nil {
+		return 0, err
+	}
 	if err := validateRule(c, &r); err != nil {
 		return 0, err
 	}

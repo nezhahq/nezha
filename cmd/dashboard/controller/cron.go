@@ -158,7 +158,7 @@ func updateCron(c *gin.Context) (any, error) {
 
 	var cr model.Cron
 	if err := singleton.DB.First(&cr, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("task id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("task id %d does not exist", id))
 	}
 
 	if !cr.HasPermission(c) {
@@ -236,7 +236,7 @@ func manualTriggerCron(c *gin.Context) (any, error) {
 
 	cr, ok := singleton.CronShared.Get(id)
 	if !ok {
-		return nil, singleton.Localizer.ErrorT("task id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("task id %d does not exist", id))
 	}
 
 	if !cr.HasPermission(c) {

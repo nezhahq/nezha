@@ -52,12 +52,15 @@ func TestReferenceLimits_ServiceCoverAllDenySetKeepsStrictExistenceCheck(t *test
 	require.Error(t, err, "a deny-set must not silently drop unknown servers")
 }
 
-func TestReferenceLimits_ServiceTriggerTasksDeduplicatedAndMissingDropped(t *testing.T) {
+// Repeated task IDs are stored once. Unknown task IDs used to be dropped
+// silently; they are now refused like another user's (GHSA-xv92-r6x5-v8w5),
+// which bounds the stored list as well.
+func TestReferenceLimits_ServiceTriggerTasksDeduplicatedAndMissingRefused(t *testing.T) {
 	setupCoverPATFixture(t)
 	insertTriggerCronForReferenceLimitTest(t, 5)
 	tasks := []uint64{5}
 	for i := 0; i < 50000; i++ {
-		tasks = append(tasks, 5, uint64(900000+i))
+		tasks = append(tasks, 5)
 	}
 	c := ctxAsMemberWithBody(100, model.ServiceForm{Name: "svc", Target: "example.invalid:443", Type: model.TaskTypeTCPPing, Cover: model.ServiceCoverIgnoreAll, SkipServers: map[uint64]bool{1: true}, Duration: 30, FailTriggerTasks: tasks, RecoverTriggerTasks: tasks})
 	id, err := createService(c)
@@ -68,6 +71,14 @@ func TestReferenceLimits_ServiceTriggerTasksDeduplicatedAndMissingDropped(t *tes
 	require.Equal(t, []uint64{5}, row.FailTriggerTasks)
 	require.Equal(t, []uint64{5}, row.RecoverTriggerTasks)
 	require.Equal(t, "[5]", row.FailTriggerTasksRaw)
+
+	withUnknown := append(tasks, 900000)
+	c = ctxAsMemberWithBody(100, model.ServiceForm{Name: "svc2", Target: "example.invalid:443", Type: model.TaskTypeTCPPing, Cover: model.ServiceCoverIgnoreAll, SkipServers: map[uint64]bool{1: true}, Duration: 30, FailTriggerTasks: withUnknown})
+	_, err = createService(c)
+	require.EqualError(t, err, "permission denied")
+	var count int64
+	require.NoError(t, singleton.DB.Model(&model.Service{}).Where("name = ?", "svc2").Count(&count).Error)
+	require.Zero(t, count, "a refused service must not be stored")
 }
 
 func setupServerDDNSReferenceTest(t *testing.T) {

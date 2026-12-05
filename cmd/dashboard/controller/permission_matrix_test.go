@@ -411,11 +411,14 @@ func TestAssertOwnsNotificationGroup(t *testing.T) {
 	assert.NoError(t, assertOwnsNotificationGroup(memberCtx, 0))
 	assert.NoError(t, assertOwnsNotificationGroup(memberCtx, 8))
 	assert.Error(t, assertOwnsNotificationGroup(memberCtx, 7))
-	assert.ErrorContains(t, assertOwnsNotificationGroup(memberCtx, 9999), "does not exist")
+	// An unknown group answers like another user's: a distinct error told
+	// members which group IDs exist (GHSA-xv92-r6x5-v8w5).
+	assert.EqualError(t, assertOwnsNotificationGroup(memberCtx, 9999), assertOwnsNotificationGroup(memberCtx, 7).Error())
 
 	adminCtx := newAdminValidationContext(t)
 	assert.NoError(t, assertOwnsNotificationGroup(adminCtx, 7))
 	assert.NoError(t, assertOwnsNotificationGroup(adminCtx, 8))
+	assert.ErrorContains(t, assertOwnsNotificationGroup(adminCtx, 9999), "does not exist")
 }
 
 // 写侧绑定通知组后，sentinel / cron 会在没有 PAT 上下文的情况下通过该组发通知，

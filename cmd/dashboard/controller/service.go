@@ -513,6 +513,11 @@ func createService(c *gin.Context) (uint64, error) {
 	m.RecoverTriggerTasks = mf.RecoverTriggerTasks
 	m.FailTriggerTasks = mf.FailTriggerTasks
 
+	// Before normalization, which drops unknown task IDs and so let them
+	// through while another user's were refused.
+	if err := checkTriggerTaskReferences(c, nil, m.FailTriggerTasks, m.RecoverTriggerTasks); err != nil {
+		return 0, err
+	}
 	normalizeServiceReferences(&m)
 	if err := validateServers(c, &m); err != nil {
 		return 0, err
@@ -568,12 +573,14 @@ func updateService(c *gin.Context) (any, error) {
 
 	var m model.Service
 	if err := singleton.DB.First(&m, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("service id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("service id %d does not exist", id))
 	}
 
 	if !m.HasPermission(c) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
+	// Trigger tasks deleted since they were stored stay accepted.
+	storedTriggerTasks := slices.Concat(m.FailTriggerTasks, m.RecoverTriggerTasks)
 
 	m.Name = mf.Name
 	m.Target = strings.TrimSpace(mf.Target)
@@ -592,6 +599,11 @@ func updateService(c *gin.Context) (any, error) {
 	m.RecoverTriggerTasks = mf.RecoverTriggerTasks
 	m.FailTriggerTasks = mf.FailTriggerTasks
 
+	// Before normalization, which drops unknown task IDs and so let them
+	// through while another user's were refused.
+	if err := checkTriggerTaskReferences(c, storedTriggerTasks, m.FailTriggerTasks, m.RecoverTriggerTasks); err != nil {
+		return 0, err
+	}
 	normalizeServiceReferences(&m)
 	if err := validateServers(c, &m); err != nil {
 		return 0, err

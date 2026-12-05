@@ -153,7 +153,7 @@ func updateNotificationGroup(c *gin.Context) (any, error) {
 
 	var ngDB model.NotificationGroup
 	if err := singleton.DB.First(&ngDB, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("group id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("group id %d does not exist", id))
 	}
 
 	if !ngDB.HasPermission(c) {

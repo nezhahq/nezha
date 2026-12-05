@@ -179,11 +179,11 @@ func updateServerGroup(c *gin.Context) (any, error) {
 
 	var sgDB model.ServerGroup
 	if err := singleton.DB.First(&sgDB, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("group id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("group id %d does not exist", id))
 	}
 
 	if !sgDB.HasPermission(c) {
-		return nil, singleton.Localizer.ErrorT("unauthorized")
+		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 
 	if !patGroupMembershipAccessAllowed(c, sgDB.ID) {

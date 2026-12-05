@@ -597,6 +597,12 @@ func requireServerAccess(c *gin.Context, serverID uint64) (*model.Server, error)
 	}
 	server, _ := singleton.ServerShared.Get(serverID)
 	if server == nil {
+		// Members get the answer they get for another user's server: "agent
+		// offline" for an unknown ID told them which server IDs exist
+		// (GHSA-r3hh-m973-rcrj). Administrators see every server.
+		if !callerIsAdmin(c) {
+			return nil, errMCPPermDenied
+		}
 		return nil, errMCPServerOffline
 	}
 	if !server.HasPermission(c) || (!callerIsAdmin(c) && singleton.ServerControlTransitioning(serverID)) {

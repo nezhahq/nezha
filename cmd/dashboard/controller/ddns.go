@@ -137,7 +137,7 @@ func updateDDNS(c *gin.Context) (any, error) {
 
 	var p model.DDNSProfile
 	if err = singleton.DB.First(&p, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("profile id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("profile id %d does not exist", id))
 	}
 
 	if !p.HasPermission(c) {

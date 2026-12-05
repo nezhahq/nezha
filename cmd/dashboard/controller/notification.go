@@ -118,7 +118,7 @@ func updateNotification(c *gin.Context) (any, error) {
 
 	var n model.Notification
 	if err := singleton.DB.First(&n, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("notification id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("notification id %d does not exist", id))
 	}
 
 	if !n.HasPermission(c) {

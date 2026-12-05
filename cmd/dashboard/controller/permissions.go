@@ -556,10 +556,42 @@ func assertOwnsNotificationGroup(c *gin.Context, groupID uint64) error {
 
 	var ng model.NotificationGroup
 	if err := singleton.DB.First(&ng, groupID).Error; err != nil {
-		return singleton.Localizer.ErrorT("notification group id %d does not exist", groupID)
+		return missingResourceError(c, singleton.Localizer.ErrorT("notification group id %d does not exist", groupID))
 	}
 	if !ng.HasPermission(c) {
 		return singleton.Localizer.ErrorT("permission denied")
+	}
+	return nil
+}
+
+// missingResourceError answers a lookup by ID that found nothing. Members
+// get the "permission denied" they get for another user's resource: a
+// distinct "does not exist" told them which IDs of every resource type exist
+// across tenants (GHSA-xv92-r6x5-v8w5). Administrators see every resource, so
+// they keep the precise error. adminErr stays a literal ErrorT call at each
+// caller so the message is still extracted for translation.
+func missingResourceError(c *gin.Context, adminErr error) error {
+	if callerIsAdmin(c) {
+		return adminErr
+	}
+	return singleton.Localizer.ErrorT("permission denied")
+}
+
+// checkTriggerTaskReferences refuses trigger task IDs that do not exist.
+// CronShared.CheckPermission skips unknown IDs, so an unknown ID was saved
+// while another user's was refused, which told members which cron IDs exist
+// (GHSA-xv92-r6x5-v8w5). IDs the record already stored are kept: deleting a
+// cron leaves its ID behind and SendTriggerTasks skips it, and the record
+// must stay editable. Run it next to CheckPermission, which handles the IDs
+// that exist.
+func checkTriggerTaskReferences(c *gin.Context, stored []uint64, lists ...[]uint64) error {
+	for _, list := range lists {
+		for _, id := range list {
+			if _, ok := singleton.CronShared.Get(id); ok || slices.Contains(stored, id) {
+				continue
+			}
+			return missingResourceError(c, singleton.Localizer.ErrorT("task id %d does not exist", id))
+		}
 	}
 	return nil
 }
