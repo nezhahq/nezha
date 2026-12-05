@@ -47,7 +47,7 @@ var transferBaselineMu sync.Mutex
 func ApplyHostReport(server *model.Server, host *model.Host) (model.HostReportResult, error) {
 	transferBaselineMu.Lock()
 	defer transferBaselineMu.Unlock()
-	return server.RuntimeHandle().ApplyHostReport(host, time.Now(), PersistHostRestart(server, host))
+	return server.RuntimeHandle().ApplyHostReportWithRuntime(host, time.Now(), PersistHostRestart(server))
 }
 
 func NewServerSnapshotWriter() *ServerSnapshotWriter {
@@ -139,20 +139,13 @@ func serverSnapshotRow(s *model.Server) (model.ServerSnapshot, bool) {
 	if runtime.Revision == 0 {
 		return model.ServerSnapshot{}, false
 	}
-	return buildServerSnapshot(s.ID, runtime, serverCountryCode(s)), true
+	return buildServerSnapshot(s.ID, runtime), true
 }
 
-func serverCountryCode(s *model.Server) string {
-	if geoIP := s.GeoIP; geoIP != nil {
-		return geoIP.CountryCode
-	}
-	return ""
-}
-
-func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot, countryCode string) model.ServerSnapshot {
+func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot) model.ServerSnapshot {
 	row := model.ServerSnapshot{
 		ServerID:        serverID,
-		CountryCode:     countryCode,
+		CountryCode:     runtime.CountryCode,
 		PrevTransferIn:  runtime.PrevTransferInSnapshot,
 		PrevTransferOut: runtime.PrevTransferOutSnapshot,
 		Revision:        runtime.Revision,
@@ -201,13 +194,12 @@ func upsertServerSnapshots(tx *gorm.DB, rows []model.ServerSnapshot) error {
 // with the snapshot of its reset runtime state, in one transaction: if only the
 // transfer were written, a restart would restore the snapshot from before the
 // Agent restarted and record the same traffic again on its next report.
-func PersistHostRestart(server *model.Server, host *model.Host) func(model.Transfer) error {
-	return func(transfer model.Transfer) error {
+func PersistHostRestart(server *model.Server) func(model.Transfer, model.RuntimeSnapshot) error {
+	return func(transfer model.Transfer, reset model.RuntimeSnapshot) error {
 		if DB == nil {
 			return PersistTransfer(transfer)
 		}
-		runtime := model.RuntimeSnapshot{Host: host, State: &model.HostState{}, Revision: model.NextServerSnapshotRevision()}
-		row := buildServerSnapshot(server.ID, runtime, serverCountryCode(server))
+		row := buildServerSnapshot(server.ID, reset)
 		return DB.Transaction(func(tx *gorm.DB) error {
 			if transfer.In != 0 || transfer.Out != 0 {
 				if err := tx.Create(&transfer).Error; err != nil {

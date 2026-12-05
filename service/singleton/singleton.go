@@ -202,7 +202,7 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		// The moved transfer snapshots are persisted with the traffic they
 		// account for: restoring older ones would record it again.
 		runtime.Revision = model.NextServerSnapshotRevision()
-		snapshots = append(snapshots, buildServerSnapshot(server.ID, runtime, serverCountryCode(server)))
+		snapshots = append(snapshots, buildServerSnapshot(server.ID, runtime))
 		tx := model.Transfer{
 			ServerID: server.ID,
 			In:       advance.DeltaIn,

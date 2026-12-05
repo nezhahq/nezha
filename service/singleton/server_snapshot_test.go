@@ -66,7 +66,7 @@ func TestServerSnapshotRestoresLastKnownData(t *testing.T) {
 	lease := s.AttachStateStream(&fakeStateStream{})
 	reportState(t, lease, s, model.HostState{CPU: 12.5, MemUsed: 2 << 30, DiskUsed: 10 << 30, Uptime: 3600, Load1: 0.5, NetInTransfer: 100, NetOutTransfer: 50})
 	s.GeoIP = &model.GeoIP{IP: model.IP{IPv4Addr: "192.0.2.1"}, CountryCode: "de"}
-	s.TouchSnapshot()
+	require.True(t, s.SetCountryCode("de"))
 	ServerSnapshotShared.MarkDirty(s.ID)
 	ServerSnapshotShared.Flush(false)
 
@@ -82,6 +82,8 @@ func TestServerSnapshotRestoresLastKnownData(t *testing.T) {
 	require.Equal(t, uint64(3600), runtime.State.Uptime)
 	require.Equal(t, uint64(100), runtime.State.NetInTransfer)
 	require.Equal(t, "de", restored.GeoIP.CountryCode)
+	require.Equal(t, "de", runtime.CountryCode)
+	require.False(t, restored.SetCountryCode("de"), "the same country is not written again")
 	require.Empty(t, restored.GeoIP.IP.Join())
 	require.Equal(t, uint64(100), runtime.PrevTransferInSnapshot)
 	require.Equal(t, uint64(50), runtime.PrevTransferOutSnapshot)
@@ -354,4 +356,41 @@ func TestServerSnapshotAgentRestartDuringHourlyRecord(t *testing.T) {
 	in, out := recordedTransfer(t)
 	require.Equal(t, [2]uint64{200, 20}, [2]uint64{in, out}, "recorded once")
 	require.Zero(t, s.RuntimeSnapshot().PrevTransferInSnapshot)
+}
+
+// GeoIP reports change the country while snapshots are written; each snapshot
+// reads the country together with its revision (run with -race), and the last
+// country reported is the one persisted.
+func TestServerSnapshotCountryCodeConcurrentWithFlush(t *testing.T) {
+	setupServerSnapshotTest(t)
+	s := restartDashboard(t)
+	reportHost(t, s, model.Host{BootTime: 1000})
+
+	countries := []string{"de", "fr", "jp", "us"}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 200 {
+			// What ReportGeoIP does.
+			country := countries[i%len(countries)]
+			s.GeoIP = &model.GeoIP{CountryCode: country}
+			if s.SetCountryCode(country) {
+				ServerSnapshotShared.MarkDirty(s.ID)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			ServerSnapshotShared.Flush(false)
+		}
+	}()
+	wg.Wait()
+	ServerSnapshotShared.Flush(false)
+
+	var row model.ServerSnapshot
+	require.NoError(t, DB.First(&row, "server_id = ?", 1).Error)
+	require.Equal(t, countries[199%len(countries)], row.CountryCode)
+	require.Equal(t, s.RuntimeSnapshot().Revision, row.Revision)
 }
