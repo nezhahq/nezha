@@ -357,7 +357,8 @@ func (c *Config) Save() error {
 // handler that assigns several settings and then persists them: a save from
 // another request (PUT /database/history-retention, the MCP kill switch)
 // would otherwise marshal the half-applied fields. mutate must persist with
-// the save it is given — Save would deadlock on the same lock.
+// the save it is given — Save would deadlock on the same lock. The write lock
+// is taken before any other settings lock (singleton.ConfigClass).
 func (c *Config) WithWriteLock(mutate func(save func() error) error) error {
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()

@@ -15,6 +15,19 @@ import (
 
 var Conf *ConfigClass
 
+// ConfigClass locks, outermost first. A path that persists settings while
+// holding one of the inner locks takes the config write lock (WithWriteLock)
+// before it and saves with the save WithWriteLock gives it: Save, called
+// under an inner lock, would take the write lock in the opposite order of
+// PATCH /setting and deadlock with it.
+//
+//	model.Config write lock (WithWriteLock, Save)
+//	  frontendSelectionMu
+//	    natDomainPolicyMu
+//	      onlineHistoryRetentionMu
+//
+// serviceHistoryRetentionMu is taken before the write lock
+// (CommitAutoHistoryRetention).
 type ConfigClass struct {
 	*model.Config
 
@@ -55,9 +68,22 @@ func InitConfigFromPath(path string) error {
 	return nil
 }
 
+// Save persists the settings. Do not call it while holding one of the
+// ConfigClass locks: use the save of WithWriteLock (see ConfigClass).
 func (c *ConfigClass) Save() error {
-	c.updateIgnoredIPNotificationID()
-	return c.Config.Save()
+	return c.WithWriteLock(func(save func() error) error { return save() })
+}
+
+// WithWriteLock runs mutate under the config write lock, see
+// model.Config.WithWriteLock. The save it gives mutate also refreshes the
+// ignored IP notification servers, as Save does.
+func (c *ConfigClass) WithWriteLock(mutate func(save func() error) error) error {
+	return c.Config.WithWriteLock(func(save func() error) error {
+		return mutate(func() error {
+			c.updateIgnoredIPNotificationID()
+			return save()
+		})
+	})
 }
 
 // updateIgnoredIPNotificationID 更新用于判断服务器ID是否属于特定服务器的map
