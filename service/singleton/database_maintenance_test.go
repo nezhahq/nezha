@@ -34,7 +34,7 @@ func newHistoryCleanupTestDB(t *testing.T) {
 	DB, TSDBShared, BackupShared = db, nil, nil
 	historyCleanupPause = 0
 	diskFreeFunc = func(string) (int64, error) { return 0, errors.New("unknown") }
-	setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupIdle})
+	resetHistoryJobs()
 	forgetHistoryCount()
 	t.Cleanup(func() {
 		// A job still running would use the closed database.
@@ -43,9 +43,17 @@ func newHistoryCleanupTestDB(t *testing.T) {
 		_ = sqlDB.Close()
 		DB, TSDBShared, BackupShared = originalDB, originalTSDB, originalBackup
 		historyCleanupPause, diskFreeFunc = originalPause, originalDiskFree
-		setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupIdle})
+		resetHistoryJobs()
 		forgetHistoryCount()
 	})
+}
+
+// resetHistoryJobs makes both the manual and the automatic job idle.
+func resetHistoryJobs() {
+	historyJobMu.Lock()
+	historyJob = model.HistoryCleanupJob{State: model.HistoryCleanupIdle}
+	autoHistoryJob = model.HistoryCleanupJob{State: model.HistoryCleanupIdle}
+	historyJobMu.Unlock()
 }
 
 func waitHistoryCleanup(t *testing.T) model.HistoryCleanupJob {

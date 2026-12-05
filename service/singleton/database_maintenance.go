@@ -65,9 +65,12 @@ var diskFreeFunc = backup.DiskFree
 // long-running one.
 var dbMaintenanceMu sync.Mutex
 
+// The last manual job (cleanup or compaction) and the last automatic
+// cleanup have a slot each, so neither replaces the result of the other.
 var (
-	historyJobMu sync.Mutex
-	historyJob   = model.HistoryCleanupJob{State: model.HistoryCleanupIdle}
+	historyJobMu   sync.Mutex
+	historyJob     = model.HistoryCleanupJob{State: model.HistoryCleanupIdle}
+	autoHistoryJob = model.HistoryCleanupJob{State: model.HistoryCleanupIdle}
 )
 
 // historyOlderThan matches rows created before an instant, given as the two
@@ -310,6 +313,7 @@ func GetDatabaseUsage(ctx context.Context, retentionDays int) (*model.DatabaseUs
 		IncrementalVacuum: incremental,
 		AutoRetentionDays: autoHistoryRetentionDays(),
 		Job:               currentHistoryJob(),
+		AutoJob:           currentAutoHistoryJob(),
 	}
 	available, err := serviceHistoryAvailable(ctx)
 	if err != nil {
@@ -478,15 +482,28 @@ func approximateDeletableRows(ctx context.Context, cut time.Time, total int64) (
 	return min(max(firstKept.Int64-minID.Int64, 0), total), nil
 }
 
+// currentHistoryJob returns the last manual job.
 func currentHistoryJob() model.HistoryCleanupJob {
 	historyJobMu.Lock()
 	defer historyJobMu.Unlock()
 	return historyJob
 }
 
+// currentAutoHistoryJob returns the last automatic cleanup.
+func currentAutoHistoryJob() model.HistoryCleanupJob {
+	historyJobMu.Lock()
+	defer historyJobMu.Unlock()
+	return autoHistoryJob
+}
+
+// setHistoryJob publishes job in the slot of its trigger.
 func setHistoryJob(job model.HistoryCleanupJob) {
 	historyJobMu.Lock()
-	historyJob = job
+	if job.Trigger == model.HistoryCleanupTriggerAuto {
+		autoHistoryJob = job
+	} else {
+		historyJob = job
+	}
 	historyJobMu.Unlock()
 	if job.State == model.HistoryCleanupSucceeded || job.State == model.HistoryCleanupFailed {
 		forgetHistoryCount()

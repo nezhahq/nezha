@@ -71,7 +71,7 @@ func TestMaintenanceJobErrorsNameTheStepOnly(t *testing.T) {
 			"CREATE TRIGGER fail_delete BEFORE DELETE ON service_histories BEGIN SELECT RAISE(ABORT, '%s'); END",
 			secretDataDir)).Error)
 		RunAutoHistoryCleanup()
-		requireControlledJobError(t, currentHistoryJob(),
+		requireControlledJobError(t, currentAutoHistoryJob(),
 			"deleted 0 rows, but deleting the rows failed; see the dashboard log for details")
 	})
 

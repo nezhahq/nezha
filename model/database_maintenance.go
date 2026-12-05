@@ -116,7 +116,15 @@ type DatabaseUsage struct {
 	HistoryOldestAt        string `json:"history_oldest_at"`
 	// Estimate is present when retention_days was given and history is available.
 	Estimate *HistoryCleanupEstimate `json:"estimate,omitempty"`
-	Job      HistoryCleanupJob       `json:"job"`
+	// Job is the last (or running) job started from the admin page: a
+	// cleanup or a compaction, including the result of a compaction run
+	// while the dashboard restarted.
+	Job HistoryCleanupJob `json:"job"`
+	// AutoJob is the last (or running) daily automatic cleanup, idle until
+	// one ran since the dashboard started. It is kept apart from Job, so
+	// neither replaces the result of the other. Always serialized; older
+	// dashboards, which report the automatic cleanup in Job, lack it.
+	AutoJob HistoryCleanupJob `json:"auto_job"`
 }
 
 type HistoryCleanupEstimate struct {
@@ -145,8 +153,8 @@ type HistoryCleanupEstimate struct {
 	RecommendationReason   string `json:"recommendation_reason"`
 }
 
-// HistoryCleanupJob is the state of the last (or running) cleanup since the
-// dashboard started.
+// HistoryCleanupJob is the state of the last (or running) cleanup or
+// compaction since the dashboard started.
 type HistoryCleanupJob struct {
 	State string `json:"state"`
 	// Trigger tells whether the job was started manually ("manual") or by the
