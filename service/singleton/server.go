@@ -75,7 +75,9 @@ func persistedLastActive(serverID uint64, now time.Time) time.Time {
 	if len(lastActive) == 0 || lastActive[0].IsZero() || lastActive[0].After(now) {
 		return time.Time{}
 	}
-	return lastActive[0]
+	// Reports set LastActive from time.Now(); use the same location so the
+	// restored value is serialized with the dashboard's offset like they are.
+	return lastActive[0].Local()
 }
 
 // latestOnlineSession selects the server's latest online session, served by

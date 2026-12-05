@@ -69,7 +69,15 @@ func TestPersistedLastActiveBounds(t *testing.T) {
 	require.True(t, persistedLastActive(1, now).IsZero())
 
 	require.NoError(t, DB.Model(&future).Update("last_active_at", now.Add(-10*time.Second).UTC()).Error)
-	require.True(t, persistedLastActive(1, now).Equal(now.Add(-10*time.Second)))
+	restored := persistedLastActive(1, now)
+	require.True(t, restored.Equal(now.Add(-10*time.Second)))
+	// Same location as times set by reports, so both serialize alike.
+	require.Equal(t, time.Local, restored.Location())
+	want, err := now.Add(-10 * time.Second).MarshalJSON()
+	require.NoError(t, err)
+	got, err := restored.MarshalJSON()
+	require.NoError(t, err)
+	require.Equal(t, string(want), string(got))
 }
 
 // Reports after the restart replace the restored time and make the server
