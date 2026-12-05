@@ -108,34 +108,44 @@ func updateConfig(c *gin.Context) (any, error) {
 	}
 	sf.NATMemberDomains = domains
 
-	if err := singleton.Conf.CommitFrontendSelection(&sf.UserTemplate, nil, func() error {
-		return singleton.Conf.CommitNATDomainPolicy(sf, func() error {
-			singleton.Conf.Language = strings.ReplaceAll(sf.Language, "-", "_")
+	// Every field below is assigned and persisted under the config write
+	// lock: another request's save (PUT /database/history-retention) must not
+	// marshal the settings halfway through this handler.
+	var language string
+	if err := singleton.Conf.WithWriteLock(func(save func() error) error {
+		return singleton.Conf.CommitFrontendSelection(&sf.UserTemplate, nil, func() error {
+			return singleton.Conf.CommitNATDomainPolicy(sf, func() error {
+				singleton.Conf.Language = strings.ReplaceAll(sf.Language, "-", "_")
+				// Read under the lock: OnUpdateLang below runs after it is
+				// released, where a concurrent request may already be
+				// assigning the next language.
+				language = singleton.Conf.Language
 
-			singleton.Conf.EnableIPChangeNotification = sf.EnableIPChangeNotification
-			singleton.Conf.EnablePlainIPInNotification = sf.EnablePlainIPInNotification
-			if sf.AllowJWTIPChange != nil {
-				singleton.Conf.SetJWTIPChangeAllowed(*sf.AllowJWTIPChange)
-			}
-			singleton.Conf.Cover = sf.Cover
-			singleton.Conf.IgnoredIPNotification = sf.IgnoredIPNotification
-			singleton.Conf.IPChangeNotificationGroupID = sf.IPChangeNotificationGroupID
-			singleton.Conf.SiteName = sf.SiteName
-			singleton.Conf.DNSServers = sf.DNSServers
-			singleton.Conf.CustomCode = sf.CustomCode
-			singleton.Conf.CustomCodeDashboard = sf.CustomCodeDashboard
-			singleton.Conf.WebRealIPHeader = sf.WebRealIPHeader
-			singleton.Conf.AgentRealIPHeader = sf.AgentRealIPHeader
-			singleton.Conf.AgentTLS = sf.AgentTLS
-			return singleton.Conf.CommitOnlineHistoryRetention(sf.OnlineStatsDays, func() error {
-				mcpWasEnabled := singleton.Conf.MCPEnabled()
-				mcpNext := resolveSettingEnableMCP(sf.EnableMCP, mcpWasEnabled)
-				return applyEnableMCPTransition(
-					mcpWasEnabled, mcpNext,
-					singleton.Conf.SetMCPEnabled,
-					singleton.Conf.Save,
-					fireMCPKillSwitch,
-				)
+				singleton.Conf.EnableIPChangeNotification = sf.EnableIPChangeNotification
+				singleton.Conf.EnablePlainIPInNotification = sf.EnablePlainIPInNotification
+				if sf.AllowJWTIPChange != nil {
+					singleton.Conf.SetJWTIPChangeAllowed(*sf.AllowJWTIPChange)
+				}
+				singleton.Conf.Cover = sf.Cover
+				singleton.Conf.IgnoredIPNotification = sf.IgnoredIPNotification
+				singleton.Conf.IPChangeNotificationGroupID = sf.IPChangeNotificationGroupID
+				singleton.Conf.SiteName = sf.SiteName
+				singleton.Conf.DNSServers = sf.DNSServers
+				singleton.Conf.CustomCode = sf.CustomCode
+				singleton.Conf.CustomCodeDashboard = sf.CustomCodeDashboard
+				singleton.Conf.WebRealIPHeader = sf.WebRealIPHeader
+				singleton.Conf.AgentRealIPHeader = sf.AgentRealIPHeader
+				singleton.Conf.AgentTLS = sf.AgentTLS
+				return singleton.Conf.CommitOnlineHistoryRetention(sf.OnlineStatsDays, func() error {
+					mcpWasEnabled := singleton.Conf.MCPEnabled()
+					mcpNext := resolveSettingEnableMCP(sf.EnableMCP, mcpWasEnabled)
+					return applyEnableMCPTransition(
+						mcpWasEnabled, mcpNext,
+						singleton.Conf.SetMCPEnabled,
+						save,
+						fireMCPKillSwitch,
+					)
+				})
 			})
 		})
 	}); err != nil {
@@ -145,7 +155,7 @@ func updateConfig(c *gin.Context) (any, error) {
 	// applyEnableMCPTransition already persisted every setting, even when MCP
 	// is unchanged. A second save could fail after irreversible cleanup.
 
-	singleton.OnUpdateLang(singleton.Conf.Language)
+	singleton.OnUpdateLang(language)
 	return nil, nil
 }
 

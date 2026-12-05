@@ -131,7 +131,10 @@ type Config struct {
 	// neither the cleanup nor another save ever sees a value whose save has
 	// not succeeded. Keep atomic fields and mutexes outside ConfigDashboard.
 	serviceHistoryRetentionDays atomic.Int64 `koanf:"-" json:"-" yaml:"-"`
-	saveMu                      sync.Mutex   `koanf:"-" json:"-" yaml:"-"`
+	// saveMu is the config write lock: every path that changes settings and
+	// persists them holds it, so no save marshals fields another request is
+	// still writing (WithWriteLock, save, SaveAutoHistoryRetentionDays).
+	saveMu sync.Mutex `koanf:"-" json:"-" yaml:"-"`
 
 	// oauth2 配置
 	Oauth2 map[string]*Oauth2Config `koanf:"oauth2" json:"oauth2,omitempty"`
@@ -348,6 +351,17 @@ func (c *Config) SaveAutoHistoryRetentionDays(days int) error {
 // Save 保存配置文件
 func (c *Config) Save() error {
 	return c.save()
+}
+
+// WithWriteLock runs mutate while holding the config write lock, for a
+// handler that assigns several settings and then persists them: a save from
+// another request (PUT /database/history-retention, the MCP kill switch)
+// would otherwise marshal the half-applied fields. mutate must persist with
+// the save it is given — Save would deadlock on the same lock.
+func (c *Config) WithWriteLock(mutate func(save func() error) error) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	return mutate(func() error { return c.saveLocked(c.AutoHistoryRetentionDays()) })
 }
 
 func (c *Config) RotateJWTSecretKeyIfNeeded(currentVersion string) (bool, error) {

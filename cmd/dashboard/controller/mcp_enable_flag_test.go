@@ -16,14 +16,16 @@ import (
 )
 
 // installTestConfig swaps singleton.Conf with one backed by a tmp file so
-// updateConfig's Conf.Save() write-through has a real target. The caller's
-// setupMCPTest will restore the original Conf when its cleanup runs.
-func installTestConfig(t *testing.T) {
+// updateConfig's save write-through has a real target, and returns that path.
+// The caller's setupMCPTest will restore the original Conf when its cleanup
+// runs.
+func installTestConfig(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "config.yaml")
 	cfg := &model.Config{}
-	require.NoError(t, cfg.Read(filepath.Join(dir, "config.yaml"), nil))
+	require.NoError(t, cfg.Read(path, nil))
 	singleton.Conf = &singleton.ConfigClass{Config: cfg}
+	return path
 }
 
 func TestUpdateConfig_PersistsEnableMCPFlag(t *testing.T) {

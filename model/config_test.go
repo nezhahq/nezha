@@ -1,10 +1,12 @@
 package model
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -559,4 +561,62 @@ func newTempConfig(t *testing.T, cfg string) string {
 	}
 
 	return file.Name()
+}
+
+// WithWriteLock, Save and SaveAutoHistoryRetentionDays are the three paths
+// that persist settings. They must serialize: a save marshalling the whole
+// Config while another request assigns fields is a data race, and could write
+// settings that are only half applied. Run with -race.
+func TestConfigWritesSerialize(t *testing.T) {
+	file := newTempConfig(t, "agent_secret_key: none\njwt_secret_key: test\n")
+	t.Cleanup(func() { os.Remove(file) })
+	c := &Config{}
+	if err := c.Read(file, nil); err != nil {
+		t.Fatalf("read config failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 90)
+	for i := range 30 {
+		wg.Add(3)
+		go func(i int) {
+			defer wg.Done()
+			errs <- c.WithWriteLock(func(save func() error) error {
+				c.SiteName = fmt.Sprintf("site-%d", i)
+				c.Language = "en_US"
+				return save()
+			})
+		}(i)
+		go func(i int) {
+			defer wg.Done()
+			errs <- c.SaveAutoHistoryRetentionDays(7 + i%10)
+		}(i)
+		go func() {
+			defer wg.Done()
+			errs <- c.Save()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent config write failed: %v", err)
+		}
+	}
+
+	// Whatever the interleaving, the file holds a complete configuration and
+	// the published retention is the one on disk.
+	reloaded := &Config{}
+	if err := reloaded.Read(file, nil); err != nil {
+		t.Fatalf("read saved config failed: %v", err)
+	}
+	if !strings.HasPrefix(reloaded.SiteName, "site-") {
+		t.Errorf("site name was not persisted: %q", reloaded.SiteName)
+	}
+	if reloaded.AgentSecretKey != "none" {
+		t.Errorf("a concurrent save lost agent_secret_key: %q", reloaded.AgentSecretKey)
+	}
+	if got := reloaded.AutoHistoryRetentionDays(); got != c.AutoHistoryRetentionDays() {
+		t.Errorf("the saved retention %d does not match the published %d", got, c.AutoHistoryRetentionDays())
+	}
 }
