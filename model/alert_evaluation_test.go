@@ -27,7 +27,7 @@ func TestAlertEvaluationDistinguishesUnknownFromBreach(t *testing.T) {
 	}
 	// The raw metric and report time remain available for display. The
 	// sentinel enforces freshness and must not count this value after
-	// disconnect; Connected is what tells it the stream has ended.
+	// disconnect; Reporting is what tells it the stream has ended.
 	snapshot := server.RuntimeSnapshot()
 	if snapshot.Reporting {
 		t.Fatal("disconnect did not clear online visibility")
