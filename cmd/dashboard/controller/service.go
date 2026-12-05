@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -257,12 +258,15 @@ func queryServiceHistoryFromDB(c *gin.Context, serviceID uint64, period tsdb.Que
 	since := time.Now().Add(-period.Duration())
 	intervalSecs := downsampleIntervalSeconds(period)
 
-	rows, err := singleton.DB.Raw(
+	// The request context ends the query when the client goes away: the
+	// route is public, and a 30-day aggregate is not cheap. Database errors
+	// are logged and answered as the generic database error.
+	rows, err := singleton.DB.WithContext(c.Request.Context()).Raw(
 		queryServiceHistoryBucketsSQL,
 		intervalSecs, intervalSecs, serviceID, since,
 	).Rows()
 	if err != nil {
-		return nil, err
+		return nil, newGormError("%v", err)
 	}
 	defer rows.Close()
 
@@ -282,7 +286,7 @@ func queryServiceHistoryFromDB(c *gin.Context, serviceID uint64, period tsdb.Que
 	for rows.Next() {
 		var r serviceHistoryBucketRow
 		if err := rows.Scan(&r.ServerID, &r.Bucket, &r.DelaySum, &r.RowCount, &r.UpSum, &r.DownSum); err != nil {
-			return nil, err
+			return nil, newGormError("%v", err)
 		}
 		acc, ok := accums[r.ServerID]
 		if !ok {
@@ -318,7 +322,7 @@ func queryServiceHistoryFromDB(c *gin.Context, serviceID uint64, period tsdb.Que
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, newGormError("%v", err)
 	}
 	if invalidRows > 0 {
 		log.Printf("NEZHA>> service %d history skipped %d rows with unparseable created_at", serviceID, invalidRows)
@@ -404,7 +408,7 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 	var result []*model.ServiceInfos
 
 	if !singleton.TSDBEnabled() {
-		return queryServerServicesFromDB(serverID, server.Name, period, services)
+		return queryServerServicesFromDB(c.Request.Context(), serverID, server.Name, period, services)
 	}
 
 	historyResults, err := singleton.TSDBShared.QueryServiceHistoryByServerID(serverID, period)
@@ -451,19 +455,21 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 	return result, nil
 }
 
-func queryServerServicesFromDB(serverID uint64, serverName string, period tsdb.QueryPeriod, services []*model.Service) ([]*model.ServiceInfos, error) {
+func queryServerServicesFromDB(ctx context.Context, serverID uint64, serverName string, period tsdb.QueryPeriod, services []*model.Service) ([]*model.ServiceInfos, error) {
 	if len(services) == 0 {
 		return nil, nil
 	}
 	since := time.Now().Add(-period.Duration())
 	intervalSecs := downsampleIntervalSeconds(period)
 
-	rows, err := singleton.DB.Raw(
+	// As in queryServiceHistoryFromDB: the request context bounds the
+	// query, and database errors are answered generically.
+	rows, err := singleton.DB.WithContext(ctx).Raw(
 		queryServerServicesBucketsSQL,
 		intervalSecs, intervalSecs, serverID, since,
 	).Rows()
 	if err != nil {
-		return nil, err
+		return nil, newGormError("%v", err)
 	}
 	defer rows.Close()
 
@@ -477,7 +483,7 @@ func queryServerServicesFromDB(serverID uint64, serverName string, period tsdb.Q
 	for rows.Next() {
 		var r serverServiceBucketRow
 		if err := rows.Scan(&r.ServiceID, &r.Bucket, &r.DelaySum, &r.RowCount); err != nil {
-			return nil, err
+			return nil, newGormError("%v", err)
 		}
 		if !r.Bucket.Valid {
 			invalidRows += r.RowCount
@@ -493,7 +499,7 @@ func queryServerServicesFromDB(serverID uint64, serverName string, period tsdb.Q
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, newGormError("%v", err)
 	}
 	if invalidRows > 0 {
 		log.Printf("NEZHA>> server %d service history skipped %d rows with unparseable created_at", serverID, invalidRows)

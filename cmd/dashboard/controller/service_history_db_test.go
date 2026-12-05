@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -477,4 +478,67 @@ func TestDownsampleQueriesUseServiceHistoryIndexes(t *testing.T) {
 		assert.Contains(t, joined, "SEARCH service_histories USING INDEX "+tc.index+" (", tc.name)
 		assert.NotContains(t, joined, "SCAN service_histories", tc.name)
 	}
+}
+
+// The service history charts are public: their SQLite queries end with the
+// request, and a database error is logged and answered as the generic
+// "database error" instead of SQLite's text.
+func TestServiceHistoryChartsBoundQueriesAndHideDatabaseErrors(t *testing.T) {
+	s1 := &model.Server{Common: model.Common{ID: 1, UserID: 100}, Name: "public-srv"}
+	setupServiceHistoryDBFixture(t, s1)
+	svc := addTestService(t, &model.Service{
+		Common: model.Common{UserID: 100},
+		Name:   "public-svc",
+		Type:   model.TaskTypeTCPPing,
+		Target: "example.com:80",
+		Cover:  model.ServiceCoverAll,
+	})
+	require.NoError(t, singleton.DB.Create(&model.ServiceHistory{
+		CreatedAt: time.Now().UTC().Add(-10 * time.Minute), ServiceID: svc.ID, ServerID: 1, AvgDelay: 12, Up: 2,
+	}).Error)
+
+	// A request that has gone away cancels the query.
+	cancelled := func(c *gin.Context) *gin.Context {
+		ctx, cancel := context.WithCancel(c.Request.Context())
+		cancel()
+		c.Request = c.Request.WithContext(ctx)
+		return c
+	}
+	_, err := getServiceHistory(cancelled(newHistoryGinContext(svc.ID, "1d", nil)))
+	require.ErrorIs(t, unwrapGormError(t, err), context.Canceled)
+	_, err = listServerServices(cancelled(newHistoryGinContext(1, "1d", nil)))
+	require.ErrorIs(t, unwrapGormError(t, err), context.Canceled)
+
+	// SQLite's error text stays in the log.
+	require.NoError(t, singleton.DB.Exec("DROP TABLE service_histories").Error)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/api/v1/service/:id/history", commonHandler(getServiceHistory))
+	r.GET("/api/v1/server/:id/service", commonHandler(listServerServices))
+	for _, path := range []string{
+		"/api/v1/service/" + strconv.FormatUint(svc.ID, 10) + "/history",
+		"/api/v1/server/1/service",
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		var resp struct {
+			Success bool   `json:"success"`
+			Error   string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp), path)
+		assert.False(t, resp.Success, path)
+		assert.Equal(t, "database error", resp.Error, path)
+		assert.NotContains(t, w.Body.String(), "service_histories", path)
+	}
+}
+
+// unwrapGormError returns the database error a *gormError carries.
+func unwrapGormError(t *testing.T, err error) error {
+	t.Helper()
+	var ge *gormError
+	require.ErrorAs(t, err, &ge)
+	require.Len(t, ge.a, 1)
+	inner, ok := ge.a[0].(error)
+	require.True(t, ok)
+	return inner
 }

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 func newServiceVisibilityCtx(viewer *model.User) *gin.Context {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	// The handlers run their queries with the request context.
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 	if viewer != nil {
 		c.Set(model.CtxKeyAuthorizedUser, viewer)
 	}
