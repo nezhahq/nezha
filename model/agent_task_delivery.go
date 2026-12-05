@@ -156,40 +156,47 @@ func (b *agentTaskLogBucket) take(now time.Time) (int, int, time.Duration, error
 	return count, capacity, window, err
 }
 
-// agentTaskLogState holds the log aggregation of one server. It outlives the
-// task stream, so an agent that reconnects keeps its rate-limit window and a
-// summary still pending for the previous stream is merged into the same line.
+// agentTaskLogState holds the log aggregation of one server. It lives on the
+// *Server (through agentTaskLogSlot) rather than on a task stream, so an agent
+// that reconnects keeps its rate-limit window and a summary still pending for
+// the previous stream is merged into the same line. It is created only when
+// the server first has something to log. Nothing global refers to it: once a
+// deleted server's object and its last stream are gone, it is garbage like
+// the rest of that server's runtime state.
 type agentTaskLogState struct {
 	mu      sync.Mutex
 	buckets [agentTaskQueueKindCount][agentTaskLogKindCount]agentTaskLogBucket
 }
 
-var agentTaskLogStates struct {
-	mu     sync.Mutex
-	server map[uint64]*agentTaskLogState
+// agentTaskLogSlot is shared by every task stream of one server, including
+// across the *Server copies made by CopyFromRunningServer.
+type agentTaskLogSlot struct {
+	state atomic.Pointer[agentTaskLogState]
 }
 
-func agentTaskLogStateFor(serverID uint64) *agentTaskLogState {
-	agentTaskLogStates.mu.Lock()
-	defer agentTaskLogStates.mu.Unlock()
-	if agentTaskLogStates.server == nil {
-		agentTaskLogStates.server = make(map[uint64]*agentTaskLogState)
+func (slot *agentTaskLogSlot) get() *agentTaskLogState {
+	if state := slot.state.Load(); state != nil {
+		return state
 	}
-	state := agentTaskLogStates.server[serverID]
-	if state == nil {
-		state = &agentTaskLogState{}
-		agentTaskLogStates.server[serverID] = state
-	}
-	return state
+	slot.state.CompareAndSwap(nil, &agentTaskLogState{})
+	return slot.state.Load()
 }
 
-func newTaskStreamHolder(stream pb.NezhaService_RequestTaskServer, serverID uint64) *taskStreamHolder {
+func (s *Server) agentTaskLogSlot() *agentTaskLogSlot {
+	if slot := s.taskLogs.Load(); slot != nil {
+		return slot
+	}
+	s.taskLogs.CompareAndSwap(nil, &agentTaskLogSlot{})
+	return s.taskLogs.Load()
+}
+
+func newTaskStreamHolder(stream pb.NezhaService_RequestTaskServer, serverID uint64, logs *agentTaskLogSlot) *taskStreamHolder {
 	holder := &taskStreamHolder{
 		s:          stream,
 		sendPermit: make(chan struct{}, 1),
 		failed:     make(chan struct{}),
 		serverID:   serverID,
-		logState:   agentTaskLogStateFor(serverID),
+		logs:       logs,
 		logf:       agentTaskLogf,
 		logBurst:   agentTaskLogBurstDelay,
 		logEvery:   agentTaskLogInterval,
@@ -377,7 +384,7 @@ func (holder *taskStreamHolder) record(kind agentTaskQueueKind, logKind agentTas
 }
 
 func (holder *taskStreamHolder) recordLocked(kind agentTaskQueueKind, logKind agentTaskLogKind, err error) {
-	state := holder.logState
+	state := holder.logs.get()
 	state.mu.Lock()
 	delay, schedule := state.buckets[kind][logKind].record(time.Now(), err, holder.queues[kind].capacity, holder.logBurst, holder.logEvery)
 	state.mu.Unlock()

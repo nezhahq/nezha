@@ -54,6 +54,9 @@ type Server struct {
 	runtime     atomic.Pointer[serverRuntimeHolder]
 	ConfigCache chan any `gorm:"-" json:"-"`
 
+	// taskLogs aggregates this server's task delivery logs across streams.
+	taskLogs atomic.Pointer[agentTaskLogSlot]
+
 	PrevTransferInSnapshot  uint64 `gorm:"-" json:"-"` // 上次数据点时的入站使用量
 	PrevTransferOutSnapshot uint64 `gorm:"-" json:"-"` // 上次数据点时的出站使用量
 }
@@ -79,7 +82,7 @@ type taskStreamHolder struct {
 	// serverID and the log settings identify and rate-limit this stream's
 	// delivery logs; they are fixed when the stream is published.
 	serverID uint64
-	logState *agentTaskLogState
+	logs     *agentTaskLogSlot
 	logf     func(format string, v ...any)
 	logBurst time.Duration
 	logEvery time.Duration
@@ -271,7 +274,7 @@ func (s *Server) SetTaskStream(stream pb.NezhaService_RequestTaskServer) {
 		}
 		return
 	}
-	if old := s.taskStream.Swap(newTaskStreamHolder(stream, s.ID)); old != nil {
+	if old := s.taskStream.Swap(newTaskStreamHolder(stream, s.ID, s.agentTaskLogSlot())); old != nil {
 		old.fail()
 	}
 }
@@ -549,6 +552,8 @@ func (s *Server) CopyFromRunningServer(old *Server) {
 	// own mutex, letting two *Server pointers race SendMsg on the same stream
 	// during the edit/transfer rotation window.
 	s.adoptTaskStreamHolder(old.taskStream.Load())
+	// Keep the delivery log rate-limit window across the edit as well.
+	s.taskLogs.Store(old.agentTaskLogSlot())
 	holder := old.runtime.Load()
 	if holder == nil {
 		holder = &serverRuntimeHolder{canonical: old, state: cloneHostState(old.State), host: cloneHost(old.Host), lastActive: old.LastActive, prevIn: old.PrevTransferInSnapshot, prevOut: old.PrevTransferOutSnapshot}

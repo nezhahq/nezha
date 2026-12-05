@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	pb "github.com/nezhahq/nezha/proto"
 	"github.com/stretchr/testify/require"
@@ -51,11 +52,6 @@ func captureAgentTaskLogs(t *testing.T, burst, interval time.Duration) *captured
 	captured := &capturedAgentTaskLogs{}
 	prevLogf, prevBurst, prevInterval := agentTaskLogf, agentTaskLogBurstDelay, agentTaskLogInterval
 	agentTaskLogf, agentTaskLogBurstDelay, agentTaskLogInterval = captured.printf, burst, interval
-	// Start every test with fresh per-server windows; timers of earlier tests
-	// keep their own state and log function.
-	agentTaskLogStates.mu.Lock()
-	agentTaskLogStates.server = nil
-	agentTaskLogStates.mu.Unlock()
 	t.Cleanup(func() {
 		agentTaskLogf, agentTaskLogBurstDelay, agentTaskLogInterval = prevLogf, prevBurst, prevInterval
 	})
@@ -348,6 +344,90 @@ func TestAgentTaskQueueFullLogKeepsWindowAcrossReconnects(t *testing.T) {
 	require.Len(t, logs.snapshot(), 1, "a reconnecting agent must not bypass the rate limit")
 	require.Eventually(t, func() bool { return len(logs.snapshot()) == 2 }, 500*time.Millisecond, time.Millisecond)
 	require.Contains(t, logs.snapshot()[1], "server=21 queue=probe depth=16/16, dropped 1 task(s)")
+}
+
+// fillProbeQueue holds one probe in Send and fills the probe queue behind it.
+func fillProbeQueue(t *testing.T, server *Server, stream *gatedTaskStream) {
+	t.Helper()
+	require.NoError(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}))
+	<-stream.entered
+	for range MinAgentProbeQueueCapacity {
+		require.NoError(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}))
+	}
+}
+
+func agentTaskLogStateOf(server *Server) *agentTaskLogState {
+	if slot := server.taskLogs.Load(); slot != nil {
+		return slot.state.Load()
+	}
+	return nil
+}
+
+func TestAgentTaskLogStateIsAllocatedOnFirstLog(t *testing.T) {
+	captureAgentTaskLogs(t, time.Hour, time.Hour)
+	setAgentTaskQueueCapacitiesForTest(t, AgentTaskQueueConf{ProbeCapacity: MinAgentProbeQueueCapacity})
+	stream := newGatedTaskStream()
+	defer close(stream.release)
+	server := &Server{}
+	server.SetTaskStream(stream)
+	fillProbeQueue(t, server, stream)
+	require.Nil(t, agentTaskLogStateOf(server), "a server with nothing to log must not hold log state")
+	require.ErrorIs(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}), ErrTaskQueueFull)
+	require.NotNil(t, agentTaskLogStateOf(server))
+}
+
+func TestAgentTaskLogStateFollowsServerCopies(t *testing.T) {
+	logs := captureAgentTaskLogs(t, 50*time.Millisecond, time.Hour)
+	setAgentTaskQueueCapacitiesForTest(t, AgentTaskQueueConf{ProbeCapacity: MinAgentProbeQueueCapacity})
+	first, second := newGatedTaskStream(), newGatedTaskStream()
+	defer close(first.release)
+	defer close(second.release)
+	server := &Server{}
+	server.ID = 33
+	server.SetTaskStream(first)
+	fillProbeQueue(t, server, first)
+	require.ErrorIs(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}), ErrTaskQueueFull)
+
+	// Editing a server replaces its object; the agent then reconnects to the copy.
+	edited := &Server{}
+	edited.ID = 33
+	edited.CopyFromRunningServer(server)
+	edited.SetTaskStream(second)
+	fillProbeQueue(t, edited, second)
+	require.ErrorIs(t, edited.QueueTask(&pb.Task{Type: TaskTypeTCPPing}), ErrTaskQueueFull)
+	require.Same(t, agentTaskLogStateOf(server), agentTaskLogStateOf(edited))
+	require.Eventually(t, func() bool { return len(logs.snapshot()) == 1 }, time.Second, time.Millisecond)
+	require.Contains(t, logs.snapshot()[0], "server=33 queue=probe depth=16/16, dropped 2 task(s)")
+}
+
+// A deleted server's object can still be reached through its live stream and
+// keep logging there, but nothing global keeps its log state: it is freed with
+// the object once the stream is gone, after any scheduled summary is written.
+func TestAgentTaskLogStateIsFreedWithItsServer(t *testing.T) {
+	logs := captureAgentTaskLogs(t, 10*time.Millisecond, 50*time.Millisecond)
+	setAgentTaskQueueCapacitiesForTest(t, AgentTaskQueueConf{ProbeCapacity: MinAgentProbeQueueCapacity})
+	stream := newGatedTaskStream()
+	server := &Server{}
+	server.ID = 41
+	server.SetTaskStream(stream)
+	fillProbeQueue(t, server, stream)
+	require.ErrorIs(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}), ErrTaskQueueFull)
+	require.Eventually(t, func() bool { return len(logs.snapshot()) == 1 }, time.Second, time.Millisecond)
+
+	// After deletion the old object's stream drops again: still reported, once.
+	require.ErrorIs(t, server.QueueTask(&pb.Task{Type: TaskTypeTCPPing}), ErrTaskQueueFull)
+	require.Eventually(t, func() bool { return len(logs.snapshot()) == 2 }, time.Second, time.Millisecond)
+	require.Contains(t, logs.snapshot()[1], "server=41 queue=probe depth=16/16, dropped 1 task(s)")
+
+	state := weak.Make(agentTaskLogStateOf(server))
+	close(stream.release)
+	waitQueueIdle(t, server)
+	server.SetTaskStream(nil)
+	server, stream = nil, nil
+	require.Eventually(t, func() bool {
+		runtime.GC()
+		return state.Value() == nil
+	}, 5*time.Second, 10*time.Millisecond, "log state must not outlive its server")
 }
 
 func TestAgentTaskLogMessages(t *testing.T) {
