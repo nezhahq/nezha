@@ -38,6 +38,14 @@ func newCycleTestDB(t *testing.T, migrate bool) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A shared-cache in-memory database lives until its last connection
+	// closes; close it so a repeated run (-count>1) starts empty instead of
+	// inheriting this run's rows under the same name.
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	if migrate {
 		if err := db.AutoMigrate(&Transfer{}); err != nil {
 			t.Fatal(err)
