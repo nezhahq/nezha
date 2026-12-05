@@ -620,3 +620,37 @@ func TestConfigWritesSerialize(t *testing.T) {
 		t.Errorf("the saved retention %d does not match the published %d", got, c.AutoHistoryRetentionDays())
 	}
 }
+
+// An environment variable supplies the retention, the administrator turns the
+// automatic cleanup off, and the restart must not see the variable enable it
+// again: omitempty drops the cleared key, so the save writes an explicit 0
+// for a setting the environment provides (see saveLocked).
+func TestClearedServiceHistoryRetentionOverridesEnvironment(t *testing.T) {
+	t.Setenv("NZ_SERVICEHISTORYRETENTIONDAYS", "30")
+	file := newTempConfig(t, "agent_secret_key: none\njwt_secret_key: test\n")
+	t.Cleanup(func() { os.Remove(file) })
+
+	c := &Config{}
+	if err := c.Read(file, nil); err != nil {
+		t.Fatalf("read config failed: %v", err)
+	}
+	if c.AutoHistoryRetentionDays() != 30 {
+		t.Fatalf("the environment did not set the retention: got %d", c.AutoHistoryRetentionDays())
+	}
+
+	if err := c.SaveAutoHistoryRetentionDays(0); err != nil {
+		t.Fatalf("disabling the automatic cleanup failed: %v", err)
+	}
+	if c.AutoHistoryRetentionDays() != 0 {
+		t.Fatalf("the retention is still %d after disabling", c.AutoHistoryRetentionDays())
+	}
+
+	restarted := &Config{}
+	if err := restarted.Read(file, nil); err != nil {
+		t.Fatalf("read saved config failed: %v", err)
+	}
+	if restarted.AutoHistoryRetentionDays() != 0 || restarted.ServiceHistoryRetentionDays != 0 {
+		t.Errorf("the environment enabled the automatic cleanup again: mirror=%d field=%d",
+			restarted.AutoHistoryRetentionDays(), restarted.ServiceHistoryRetentionDays)
+	}
+}
