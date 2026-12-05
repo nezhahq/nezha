@@ -147,3 +147,32 @@ func TestDatabaseCompactionWithoutHistoryTable(t *testing.T) {
 	require.Equal(t, model.HistoryCleanupSucceeded, job.State, job.Error)
 	require.EqualValues(t, autoVacuumIncremental, stats(t).autoVacuum)
 }
+
+// A compaction while restarting is refused when the disk is known to lack the
+// space a full VACUUM needs, like a history cleanup in the same mode: the
+// dashboard must not restart only to skip the compaction at startup. Online
+// compaction stays available (it is skipped at run time if the space is short).
+func TestDatabaseCompactionWhileRestartingChecksDiskSpace(t *testing.T) {
+	rows := seedCompactTestDB(t)
+	restarts := withRestart(t, true)
+	vacuums := countVacuums(t)
+	diskFreeFunc = func(string) (int64, error) { return 1, nil }
+
+	_, err := StartDatabaseCompaction(model.HistoryVacuumModeRestart)
+	require.ErrorIs(t, err, ErrRestartVacuumInsufficientDisk)
+	require.Zero(t, restarts.Load(), "the dashboard must not restart for a compaction it cannot run")
+	require.Zero(t, vacuums.Load())
+	require.Equal(t, rows, historyRowCount(t))
+	require.Equal(t, model.HistoryCleanupIdle, currentHistoryJob().State)
+	require.True(t, dbMaintenanceMu.TryLock(), "the refused compaction must release the lock")
+	dbMaintenanceMu.Unlock()
+
+	// Enough space: the restart is scheduled as before.
+	diskFreeFunc = func(string) (int64, error) { return 1 << 40, nil }
+	job, err := StartDatabaseCompaction(model.HistoryVacuumModeRestart)
+	require.NoError(t, err)
+	require.Equal(t, model.HistoryCleanupRestarting, job.State)
+	require.Eventually(t, func() bool { return restarts.Load() == 1 }, 5*time.Second, 5*time.Millisecond)
+	dbMaintenanceMu.Unlock() // the process would exit here
+	setHistoryJob(model.HistoryCleanupJob{State: model.HistoryCleanupIdle})
+}

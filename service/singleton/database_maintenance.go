@@ -856,6 +856,14 @@ func StartDatabaseCompaction(vacuumMode string) (model.HistoryCleanupJob, error)
 		dbMaintenanceMu.Unlock()
 		return model.HistoryCleanupJob{}, ErrRestartUnavailable
 	}
+	// As in StartHistoryCleanup, refuse a compaction while restarting when
+	// the disk is known to lack the space a full VACUUM needs: the dashboard
+	// would otherwise restart only to skip the compaction at startup. Nothing
+	// is deleted here, so the whole database is the size to compact.
+	if vacuumMode == model.HistoryVacuumModeRestart && !vacuumHasSpace(st) {
+		dbMaintenanceMu.Unlock()
+		return model.HistoryCleanupJob{}, ErrRestartVacuumInsufficientDisk
+	}
 	state := model.HistoryCleanupVacuuming
 	if vacuumMode == model.HistoryVacuumModeRestart {
 		state = model.HistoryCleanupRestarting
