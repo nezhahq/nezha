@@ -217,6 +217,7 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 	// belt and braces.
 	singleton.ServerTransferShared.OnServersDeleted(deleted)
 	singleton.ServerShared.Delete(deleted)
+	singleton.DeleteServerSnapshots(deleted)
 	return nil, nil
 }
 

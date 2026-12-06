@@ -59,7 +59,9 @@ func TestServerRuntimeOwnership_oldLeaseMutatesCanonicalAfterReplacement(t *test
 	require.Equal(t, time.Unix(7, 0), snapshot.LastActive)
 	require.False(t, old.ClearStateStreamIfCurrent(lease))
 	require.True(t, newServer.ClearStateStreamIfCurrent(lease))
-	require.True(t, newServer.RuntimeSnapshot().LastActive.IsZero())
+	snapshot = newServer.RuntimeSnapshot()
+	require.False(t, snapshot.Reporting)
+	require.Equal(t, time.Unix(7, 0), snapshot.LastActive)
 }
 
 func TestServerRuntimeOwnership_leaseMutatesCanonicalWithoutReceiver(t *testing.T) {
@@ -458,8 +460,71 @@ func TestServerRuntimeOwnership_revokedLeaseCannotMutateRuntime(t *testing.T) {
 	require.False(t, lease.Clear())
 	snapshot := server.RuntimeSnapshot()
 	require.Equal(t, uint64(1), snapshot.State.Uptime)
-	require.True(t, snapshot.LastActive.IsZero())
+	require.False(t, snapshot.Reporting)
+	require.Equal(t, time.Unix(1, 0), snapshot.LastActive)
 
 	replacement := server.AttachStateStream(runtimeOwnershipStream{})
 	require.True(t, replacement.UpdateState(&HostState{Uptime: 3}, time.Unix(3, 0)))
+}
+
+func TestServerRuntimeOwnership_endedStreamKeepsLastActive(t *testing.T) {
+	for name, end := range map[string]func(*Server, StateStreamLease){
+		"disconnect": func(_ *Server, lease StateStreamLease) { require.True(t, lease.Clear()) },
+		"revoke":     func(server *Server, _ StateStreamLease) { server.RevokeStateStream() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := &Server{}
+			InitServer(server)
+			lease := server.AttachStateStream(runtimeOwnershipStream{})
+			require.True(t, lease.UpdateState(&HostState{Uptime: 1}, time.Unix(1, 0)))
+			require.True(t, server.RuntimeSnapshot().Reporting)
+
+			end(server, lease)
+
+			snapshot := server.RuntimeSnapshot()
+			require.False(t, snapshot.Reporting)
+			require.Equal(t, time.Unix(1, 0), snapshot.LastActive)
+			require.Equal(t, time.Unix(1, 0), server.LastActive)
+
+			// A reconnecting stream is not live before its first report, even
+			// though the retained LastActive may still look fresh.
+			next := server.AttachStateStream(runtimeOwnershipStream{})
+			snapshot = server.RuntimeSnapshot()
+			require.False(t, snapshot.Reporting)
+			require.Equal(t, time.Unix(1, 0), snapshot.LastActive)
+
+			require.True(t, next.UpdateState(&HostState{Uptime: 2}, time.Unix(2, 0)))
+			snapshot = server.RuntimeSnapshot()
+			require.True(t, snapshot.Reporting)
+			require.Equal(t, time.Unix(2, 0), snapshot.LastActive)
+		})
+	}
+}
+
+func TestServerRuntimeOwnership_replacementStreamKeepsReporting(t *testing.T) {
+	server := &Server{}
+	InitServer(server)
+	lease := server.AttachStateStream(runtimeOwnershipStream{})
+	require.True(t, lease.UpdateState(&HostState{Uptime: 1}, time.Unix(1, 0)))
+
+	// A stream replacing a live one (the old one never ended) keeps the
+	// current report live until the new stream reports, as before.
+	server.AttachStateStream(runtimeOwnershipStream{})
+	require.True(t, server.RuntimeSnapshot().Reporting)
+	require.False(t, lease.Clear())
+	require.True(t, server.RuntimeSnapshot().Reporting)
+}
+
+func TestServerRuntimeOwnership_agentRestartStopsReporting(t *testing.T) {
+	server := &Server{}
+	InitServer(server)
+	handle := server.RuntimeHandle()
+	_, err := handle.ApplyHostReport(&Host{BootTime: 1}, time.Unix(1, 0), nil)
+	require.NoError(t, err)
+	lease := server.AttachStateStream(runtimeOwnershipStream{})
+	require.True(t, lease.UpdateState(&HostState{Uptime: 1}, time.Unix(1, 0)))
+
+	_, err = handle.ApplyHostReport(&Host{BootTime: 2}, time.Unix(2, 0), nil)
+	require.NoError(t, err)
+	require.False(t, server.RuntimeSnapshot().Reporting)
 }

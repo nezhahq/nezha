@@ -108,7 +108,7 @@ func InitDBFromPath(path string) error {
 		model.NAT{}, model.DDNSProfile{}, model.NotificationGroupNotification{},
 		model.WAF{}, model.Oauth2Bind{}, model.ServerTransfer{}, model.JWTSession{},
 		model.APIToken{}, model.MCPAuditLog{}, model.OnlineSession{},
-		model.MCPOAuthClient{}, model.MCPOAuthCode{}, model.MCPOAuthGrant{})
+		model.MCPOAuthClient{}, model.MCPOAuthCode{}, model.MCPOAuthGrant{}, model.ServerSnapshot{})
 	if err != nil {
 		return err
 	}
@@ -172,7 +172,6 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 	now := time.Now()
 	nowTrimSeconds := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location())
 
-	var txs []model.Transfer
 	var slist iter.Seq[*model.Server]
 	if len(servers) > 0 {
 		slist = slices.Values(servers)
@@ -180,24 +179,92 @@ func RecordTransferHourlyUsage(servers ...*model.Server) {
 		slist = utils.Seq2To1(ServerShared.Range)
 	}
 
+	// Serialized with snapshot writes and Agent restarts: the transfer
+	// snapshots in memory only move on once the traffic up to them is recorded,
+	// and nothing persists them in between.
+	transferBaselineMu.Lock()
+	defer transferBaselineMu.Unlock()
+
+	var records []hourlyRecord
 	for server := range slist {
-		_, _, deltaIn, deltaOut := server.TransferDeltaAndAdvance()
-		tx := model.Transfer{
-			ServerID: server.ID,
-			In:       deltaIn,
-			Out:      deltaOut,
-		}
-		if tx.In == 0 && tx.Out == 0 {
+		advance, runtime, ok := server.PeekTransferAdvance()
+		if !ok {
 			continue
 		}
-		tx.CreatedAt = nowTrimSeconds
-		txs = append(txs, tx)
+		moved := advance.PrevIn != advance.In || advance.PrevOut != advance.Out
+		if !moved && runtime.Revision == 0 {
+			continue
+		}
+		// The moved transfer snapshots are persisted with the traffic they
+		// account for: restoring older ones would record it again.
+		runtime.Revision = model.NextServerSnapshotRevision()
+		record := hourlyRecord{server: server, advance: advance, snapshot: buildServerSnapshot(server.ID, runtime)}
+		if advance.DeltaIn != 0 || advance.DeltaOut != 0 {
+			record.transfer = &model.Transfer{Common: model.Common{CreatedAt: nowTrimSeconds}, ServerID: server.ID, In: advance.DeltaIn, Out: advance.DeltaOut}
+		}
+		records = append(records, record)
 	}
-
-	if len(txs) == 0 {
+	if len(records) == 0 {
 		return
 	}
-	log.Printf("NEZHA>> Saved traffic metrics to database. Affected %d row(s), Error: %v", len(txs), DB.Create(txs).Error)
+
+	// One transaction for all servers; if it fails, one per server, so that a
+	// server whose record cannot be written does not hold back the others.
+	saved, err := records, writeHourlyRecords(records)
+	if err != nil {
+		log.Printf("NEZHA>> Failed to save traffic metrics in one batch, saving them per server: %v", err)
+		saved = nil
+		for _, record := range records {
+			if err := writeHourlyRecords([]hourlyRecord{record}); err != nil {
+				log.Printf("NEZHA>> Failed to save traffic metrics of server %d: %v", record.server.ID, err)
+				continue
+			}
+			saved = append(saved, record)
+		}
+	}
+	transfers := 0
+	for _, record := range saved {
+		// Later snapshot writes must carry a newer revision than the one just
+		// written, even where the snapshots did not move.
+		if !record.server.ApplyTransferAdvance(record.advance) {
+			record.server.TouchSnapshot()
+		}
+		if record.transfer != nil {
+			transfers++
+		}
+	}
+	// What was not saved did not move: the next record includes it.
+	if transfers > 0 || len(saved) < len(records) {
+		log.Printf("NEZHA>> Saved traffic metrics to database. Affected %d row(s), %d server(s) failed", transfers, len(records)-len(saved))
+	}
+}
+
+// hourlyRecord is the traffic of a server since its transfer snapshots and the
+// snapshot that moves them, written together.
+type hourlyRecord struct {
+	server   *model.Server
+	advance  model.TransferAdvance
+	transfer *model.Transfer
+	snapshot model.ServerSnapshot
+}
+
+func writeHourlyRecords(records []hourlyRecord) error {
+	var transfers []model.Transfer
+	snapshots := make([]model.ServerSnapshot, 0, len(records))
+	for _, record := range records {
+		if record.transfer != nil {
+			transfers = append(transfers, *record.transfer)
+		}
+		snapshots = append(snapshots, record.snapshot)
+	}
+	return DB.Transaction(func(db *gorm.DB) error {
+		if len(transfers) > 0 {
+			if err := db.Create(transfers).Error; err != nil {
+				return err
+			}
+		}
+		return upsertServerSnapshots(db, snapshots)
+	})
 }
 
 func PersistTransfer(transfer model.Transfer) error {

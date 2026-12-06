@@ -132,7 +132,9 @@ func TestReportSystemState_HandlerOldStreamCannotClearNewerState(t *testing.T) {
 	server, ok := singleton.ServerShared.Get(reporter.ID)
 	require.True(t, ok)
 	require.Equal(t, uint64(22), server.State.Uptime)
-	require.True(t, server.LastActive.IsZero())
+	snapshot := server.RuntimeSnapshot()
+	require.False(t, snapshot.Reporting)
+	require.False(t, snapshot.LastActive.IsZero())
 }
 
 func TestReportSystemState_OldStreamCannotUpdateNewerGeneration(t *testing.T) {
@@ -189,7 +191,7 @@ func TestReportSystemState_OldCleanupCannotClearNewerGeneration(t *testing.T) {
 	require.Equal(t, activeAt, server.LastActive)
 }
 
-func TestReportSystemState_CurrentCleanupClearsOnlineVisibility(t *testing.T) {
+func TestReportSystemState_CurrentCleanupClearsOnlineVisibilityKeepsLastActive(t *testing.T) {
 	// Given
 	server := &model.Server{}
 	model.InitServer(server)
@@ -202,5 +204,6 @@ func TestReportSystemState_CurrentCleanupClearsOnlineVisibility(t *testing.T) {
 
 	// Then
 	require.True(t, cleared)
-	require.True(t, server.LastActive.IsZero())
+	require.False(t, server.RuntimeSnapshot().Reporting)
+	require.Equal(t, activeAt, server.LastActive)
 }
