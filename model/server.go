@@ -904,6 +904,39 @@ func DenyListSafeForLimitedPAT(tok APITokenAccessor, ownerUID uint64, denyServer
 	return true
 }
 
+// CoverAllTargetsForLimitedPAT returns the servers a *CoverAll resource
+// written by a server-limited PAT reaches now: the owner's fan-out set minus
+// denyServers, kept only where the PAT can access the server. ok is false
+// when the caller is not a server-limited PAT, so the resource keeps its
+// dynamic CoverAll semantics.
+//
+// GHSA-53gj-x4j5-53vc: DenyListSafeForLimitedPAT only proves containment for
+// the servers that exist at write time. The runtime (CronTrigger,
+// DispatchTask, alert evaluation) has no PAT context and covers every server
+// added later. A limited PAT write must therefore be stored as this explicit
+// allow-list, never as CoverAll.
+func CoverAllTargetsForLimitedPAT(tok APITokenAccessor, ownerUID uint64, denyServers []uint64) (targets []uint64, ok bool) {
+	if tok == nil {
+		return nil, false
+	}
+	if wl, isView := tok.(APITokenWhitelistView); isView && len(wl.ServerIDs()) == 0 {
+		return nil, false
+	}
+	denySet := make(map[uint64]struct{}, len(denyServers))
+	for _, id := range denyServers {
+		denySet[id] = struct{}{}
+	}
+	targets = make([]uint64, 0)
+	for _, id := range ownerEffectiveFanoutServerIDs(ownerUID) {
+		if _, denied := denySet[id]; denied || !tok.CanAccessServer(id) {
+			continue
+		}
+		targets = append(targets, id)
+	}
+	slices.Sort(targets)
+	return slices.Compact(targets), true
+}
+
 // ownerEffectiveFanoutServerIDs returns the server set the runtime dispatch
 // will actually fan out to for a resource owned by ownerUID. Admin owners
 // short-circuit cronCanSendToServer / canSendServiceTask via userIsAdmin,
