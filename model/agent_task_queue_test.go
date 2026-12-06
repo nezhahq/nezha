@@ -540,9 +540,6 @@ func TestSetAgentTaskQueueCapacitiesAppliesToNewStreams(t *testing.T) {
 // a clone shares the immutable target string, so the queue costs the same
 // for long and short targets.
 func TestAgentTaskQueueMemoryWhenFull(t *testing.T) {
-	if testing.Short() {
-		t.Skip("memory measurement")
-	}
 	captureAgentTaskLogs(t, time.Hour, time.Hour)
 	const agents = 100
 	for _, tc := range []struct {
