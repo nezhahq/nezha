@@ -165,8 +165,15 @@ func TestIOStream_ClosedSessionReleasedWhenAgentStalls(t *testing.T) {
 	if n := handler.StreamCount(); n != 0 {
 		t.Fatalf("closed session still holds a quota slot: StreamCount = %d", n)
 	}
-	if goroutinesIn(stalledRelayWrite) == 0 {
-		t.Fatal("relay never blocked on the stalled agent")
+	// Nothing orders the relay goroutine's write after CloseStream: the user's
+	// last Write returns as soon as the relay has read it, and the relay may
+	// only reach the agent write a little later. Wait for it to park instead of
+	// taking a single snapshot; a relay that arrives after CloseStream still
+	// parks there until ioStreamCloseGrace resets the stream.
+	for deadline := time.Now().Add(5 * time.Second); goroutinesIn(stalledRelayWrite) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("relay never blocked on the stalled agent")
+		}
 	}
 
 	for deadline := time.Now().Add(ioStreamCloseGrace + 5*time.Second); goroutinesIn(stalledRelayWrite) != 0; time.Sleep(50 * time.Millisecond) {
