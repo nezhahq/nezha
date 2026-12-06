@@ -57,13 +57,14 @@ func TestQueuedTasksRemainBoundedAndRecheckAdmission(t *testing.T) {
 	server.SetTaskStream(stream)
 	require.NoError(t, server.QueueTask(&pb.Task{Type: TaskTypeKeepalive}))
 	<-stream.entered
-	rejected := make(chan struct{}, maxQueuedAgentTasks)
-	for range maxQueuedAgentTasks {
+	capacity := server.taskStream.Load().queues[agentTaskQueueCommand].capacity
+	rejected := make(chan struct{}, capacity)
+	for range capacity {
 		require.NoError(t, server.QueueTaskGuarded(&pb.Task{Type: TaskTypeCommand}, func() (func(), error) { rejected <- struct{}{}; return nil, errors.New("ownership changed") }))
 	}
-	require.ErrorIs(t, server.QueueTask(&pb.Task{}), ErrTaskQueueFull)
+	require.ErrorIs(t, server.QueueTask(&pb.Task{Type: TaskTypeCommand}), ErrTaskQueueFull)
 	close(stream.release)
-	for range maxQueuedAgentTasks {
+	for range capacity {
 		select {
 		case <-rejected:
 		case <-time.After(time.Second):

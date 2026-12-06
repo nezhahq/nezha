@@ -615,7 +615,8 @@ func (s *blockedTaskStream) Send(task *pb.Task) error {
 }
 
 func TestCronTriggerRevokesScheduledAuthorizationWhenTaskIsNotQueued(t *testing.T) {
-	const runs = 32
+	// One task is held in Send and the command queue fills up; the rest are refused.
+	const runs = model.DefaultAgentCommandQueueCapacity + 16
 	blocked := &blockedTaskStream{
 		capturedTaskStream: capturedTaskStream{tasks: make(chan *pb.Task, runs)},
 		release:            make(chan struct{}),
