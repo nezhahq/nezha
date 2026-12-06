@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -264,28 +263,42 @@ func TestListIgnoresForeignObjectsAndDeleteValidatesNames(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidName)
 }
 
-// Writes go on while VACUUM INTO runs; the snapshot is still consistent.
+// A write transaction left open while VACUUM INTO runs neither blocks the
+// snapshot nor leaks into it, and the writer commits once the snapshot is
+// done. The steps are ordered explicitly instead of racing a free-running
+// writer loop: in SQLite's default rollback-journal mode every commit holds
+// the lock through its fsyncs (tens of milliseconds on a real disk), so a
+// writer committing back to back keeps the snapshot from ever taking its
+// read lock and the backup fails with "database is locked" after
+// busy_timeout, depending on disk speed and machine load.
 func TestSnapshotUnderConcurrentWrites(t *testing.T) {
 	e := newTestEnv(t)
 	e.configure()
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		// Steady writes, like a dashboard under load; a writer that never
-		// pauses would starve any reader past the busy timeout.
-		for i := 0; ctx.Err() == nil; i++ {
-			_, _ = e.db.Exec("INSERT INTO servers (name) VALUES (?)", strings.Repeat("x", i%100))
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	for range 3 {
+	ctx := context.Background()
+	for i := range 3 {
+		conn, err := e.db.Conn(ctx)
+		require.NoError(t, err)
+		// Registered before any assertion so a failing require still frees
+		// the writer: cleanups run last-in first-out, so the transaction is
+		// rolled back before its connection closes and before the database
+		// and its temp directory are removed. After the success path has
+		// committed and closed, both calls are harmless no-ops.
+		t.Cleanup(func() { _ = conn.Close() })
+		tx, err := conn.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		_, err = tx.ExecContext(ctx, "INSERT INTO servers (name) VALUES (?)", strings.Repeat("x", i+1))
+		require.NoError(t, err)
+
 		b := e.backup(TriggerManual)
 		require.Equal(t, StatusSuccess, b.Status, b.Error)
+		require.NoError(t, tx.Commit(), "the writer proceeds once the snapshot is done")
+		require.NoError(t, conn.Close())
+
+		res, err := e.prepare(b, testPassword)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2+i), res.Manifest.Tables["servers"], "the snapshot holds the rows committed before it, not the open transaction")
 	}
-	cancel()
-	wg.Wait()
 }
 
 // ---- restore ----
