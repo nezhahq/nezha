@@ -341,3 +341,7 @@ msgstr "los días de retención de la limpieza automática deben ser 0 o entre %
 #: cmd/dashboard/controller/database.go:129
 msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
 msgstr "no hay suficiente espacio libre en disco para compactar la base de datos al reiniciar; no se ha eliminado nada"
+
+#: cmd/dashboard/controller/ddns.go:242
+msgid "unsupported DDNS provider"
+msgstr "proveedor de DDNS no compatible"

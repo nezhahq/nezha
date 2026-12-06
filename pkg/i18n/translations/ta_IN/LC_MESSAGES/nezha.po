@@ -333,3 +333,7 @@ msgstr "தானியங்கி சுத்திகரிப்பு த�
 #: cmd/dashboard/controller/database.go:129
 msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
 msgstr "மறுதொடக்கத்தின்போது தரவுத்தளத்தைச் சுருக்க போதுமான வட்டு இடம் இல்லை; எதுவும் நீக்கப்படவில்லை"
+
+#: cmd/dashboard/controller/ddns.go:242
+msgid "unsupported DDNS provider"
+msgstr "ஆதரிக்கப்படாத DDNS வழங்குநர்"
