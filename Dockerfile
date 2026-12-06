@@ -3,6 +3,12 @@ RUN apk add --update --no-cache ca-certificates tzdata
 
 FROM busybox:stable-musl
 
+LABEL org.opencontainers.image.title="nezha"
+LABEL org.opencontainers.image.description="Self-hosted, lightweight server and website monitoring and O&M tool"
+LABEL org.opencontainers.image.url="https://github.com/nezhahq/nezha"
+LABEL org.opencontainers.image.source="https://github.com/nezhahq/nezha"
+LABEL org.opencontainers.image.licenses="WTFPL"
+
 ARG TARGETOS
 ARG TARGETARCH
 
