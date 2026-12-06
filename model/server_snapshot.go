@@ -20,6 +20,9 @@ type ServerSnapshot struct {
 	// values with the high bit set); convert them back with uint64().
 	PrevTransferIn  int64
 	PrevTransferOut int64
-	Revision        uint64
-	UpdatedAt       time.Time `gorm:"autoUpdateTime:false"`
+	// LastActive is the time of the last accepted report, restored as the
+	// server's last report time; zero if it had not reported.
+	LastActive time.Time
+	Revision   uint64
+	UpdatedAt  time.Time `gorm:"autoUpdateTime:false"`
 }

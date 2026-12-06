@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"gorm.io/gorm"
-
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/ddns"
 	"github.com/nezhahq/nezha/pkg/utils"
@@ -40,9 +38,10 @@ func NewServerClass() *ServerClass {
 	now := time.Now()
 	DB.Find(&servers)
 	snapshots := loadServerSnapshots()
+	lastActive := restoredLastActiveTimes(servers, snapshots)
 	for i := range servers {
 		innerS := &servers[i]
-		innerS.LastActive = persistedLastActive(innerS.ID, now)
+		innerS.LastActive = boundRestoredLastActive(lastActive[innerS.ID], now)
 		if row, ok := snapshots[innerS.ID]; ok {
 			restoreServerSnapshot(innerS, row)
 		}
@@ -59,36 +58,85 @@ func NewServerClass() *ServerClass {
 	return sc
 }
 
-// persistedLastActive returns the last report time persisted for the server
-// by the online history (throttled, so up to OnlineActiveWindow earlier than
-// the actual last report), or zero if there is none. LastActive only lives in
-// memory, so without it a server that has not reported since the dashboard
-// started would show no last report time at all. The value is never later
-// than the actual last report, so a client judging online by
-// now-last_active <= window still sees the server offline no later than it
-// would have without the restart; internal online checks require Reporting,
-// which stays false until the Agent reports again.
-func persistedLastActive(serverID uint64, now time.Time) time.Time {
-	var lastActive []time.Time
-	if err := latestOnlineSession(DB, serverID).Pluck("last_active_at", &lastActive).Error; err != nil {
-		log.Printf("NEZHA>> Failed to load the last active time of server %d: %v", serverID, err)
-		return time.Time{}
+// restoredLastActiveTimes returns the last report time to restore for each
+// server. LastActive only lives in memory, so without it a server that has not
+// reported since the dashboard started would show no last report time at all.
+//
+// The server snapshot is the source: it is written with every snapshot of the
+// runtime state, at once when the Agent disconnects and on graceful shutdown.
+// Servers without a snapshot time (no snapshot yet, e.g. right after the
+// upgrade, or one written after an Agent restart reset the time) fall back to
+// the latest online session, read for all of them in one batch.
+//
+// Either value is the time of an actual report and never later than the last
+// one, so a client judging online by now-last_active <= window still sees the
+// server offline no later than it would have without the restart; internal
+// online checks require Reporting, which stays false until the Agent reports
+// again. After an abnormal exit while the Agent was online, the snapshot time
+// can be up to ServerSnapshotStateInterval old.
+func restoredLastActiveTimes(servers []model.Server, snapshots map[uint64]model.ServerSnapshot) map[uint64]time.Time {
+	times := make(map[uint64]time.Time, len(servers))
+	var fallback []uint64
+	for i := range servers {
+		id := servers[i].ID
+		if row, ok := snapshots[id]; ok && !row.LastActive.IsZero() {
+			times[id] = row.LastActive
+			continue
+		}
+		fallback = append(fallback, id)
 	}
-	// A time ahead of the clock (e.g. the clock was set back) would show the
-	// server online until the clock catches up.
-	if len(lastActive) == 0 || lastActive[0].IsZero() || lastActive[0].After(now) {
-		return time.Time{}
+	for id, at := range onlineHistoryLastActive(fallback) {
+		times[id] = at
 	}
-	// Reports set LastActive from time.Now(); use the same location so the
-	// restored value is serialized with the dashboard's offset like they are.
-	return lastActive[0].Local()
+	return times
 }
 
-// latestOnlineSession selects the server's latest online session, served by
-// idx_online_sessions_server_started (server_id, started_at).
-func latestOnlineSession(tx *gorm.DB, serverID uint64) *gorm.DB {
-	return tx.Model(&model.OnlineSession{}).Where("server_id = ?", serverID).
-		Order("started_at DESC").Order("id DESC").Limit(1)
+// boundRestoredLastActive drops a time ahead of the clock (e.g. the clock was
+// set back), which would show the server online until the clock catches up.
+// Reports set LastActive from time.Now(); the restored value uses the same
+// location so it is serialized with the dashboard's offset like they are.
+func boundRestoredLastActive(at, now time.Time) time.Time {
+	if at.IsZero() || at.After(now) {
+		return time.Time{}
+	}
+	return at.Local()
+}
+
+// latestOnlineSessionIDsQuery selects the latest online session of each of
+// the given servers, served by idx_online_sessions_server_started (server_id,
+// started_at). It returns ids only: the times are read through the model so
+// that they keep their column type.
+const latestOnlineSessionIDsQuery = "SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY started_at DESC, id DESC) AS position" +
+	" FROM online_sessions WHERE server_id IN ?) WHERE position = 1"
+
+// onlineHistoryBatchSize keeps the IN lists well below SQLite's limit of bound
+// parameters.
+const onlineHistoryBatchSize = 500
+
+// onlineHistoryLastActive returns the last report time of the latest online
+// session of each server that has one, in two queries per batch of servers.
+func onlineHistoryLastActive(serverIDs []uint64) map[uint64]time.Time {
+	times := make(map[uint64]time.Time, len(serverIDs))
+	for start := 0; start < len(serverIDs); start += onlineHistoryBatchSize {
+		batch := serverIDs[start:min(start+onlineHistoryBatchSize, len(serverIDs))]
+		var ids []uint64
+		if err := DB.Raw(latestOnlineSessionIDsQuery, batch).Scan(&ids).Error; err != nil {
+			log.Printf("NEZHA>> Failed to load the last active time of %d server(s): %v", len(batch), err)
+			continue
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		var sessions []model.OnlineSession
+		if err := DB.Select("server_id", "last_active_at").Where("id IN ?", ids).Find(&sessions).Error; err != nil {
+			log.Printf("NEZHA>> Failed to load the last active time of %d server(s): %v", len(batch), err)
+			continue
+		}
+		for _, s := range sessions {
+			times[s.ServerID] = s.LastActiveAt
+		}
+	}
+	return times
 }
 
 func (c *ServerClass) ownerServerIDs(ownerUID uint64) []uint64 {

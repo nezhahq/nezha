@@ -73,10 +73,13 @@ func TestServerSnapshotRestoresLastKnownData(t *testing.T) {
 	var row model.ServerSnapshot
 	require.NoError(t, DB.First(&row, "server_id = ?", 1).Error)
 	require.NotContains(t, row.Host+row.State+row.CountryCode, "192.0.2.1", "IP addresses are not persisted")
+	reportedAt := s.RuntimeSnapshot().LastActive
+	require.True(t, row.LastActive.Equal(reportedAt), "the snapshot keeps the last report time: got %v, want %v", row.LastActive, reportedAt)
 
 	restored := restartDashboard(t)
 	runtime := restored.RuntimeSnapshot()
 	require.False(t, runtime.Reporting)
+	require.True(t, runtime.LastActive.Equal(reportedAt), "restored from the snapshot without online history")
 	require.Equal(t, host, *runtime.Host)
 	require.Equal(t, 12.5, runtime.State.CPU)
 	require.Equal(t, uint64(3600), runtime.State.Uptime)

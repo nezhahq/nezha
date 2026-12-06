@@ -155,6 +155,9 @@ func buildServerSnapshot(serverID uint64, runtime model.RuntimeSnapshot) model.S
 		Revision:        runtime.Revision,
 		UpdatedAt:       time.Now().UTC(),
 	}
+	if !runtime.LastActive.IsZero() {
+		row.LastActive = runtime.LastActive.UTC()
+	}
 	if runtime.Host != nil {
 		if b, err := json.Marshal(runtime.Host); err == nil {
 			row.Host = string(b)
@@ -174,17 +177,17 @@ func upsertServerSnapshots(tx *gorm.DB, rows []model.ServerSnapshot) error {
 	for start := 0; start < len(rows); start += serverSnapshotBatchSize {
 		batch := rows[start:min(start+serverSnapshotBatchSize, len(rows))]
 		var sql strings.Builder
-		sql.WriteString("INSERT INTO server_snapshots (server_id, host, state, country_code, prev_transfer_in, prev_transfer_out, revision, updated_at) VALUES ")
-		args := make([]any, 0, len(batch)*8)
+		sql.WriteString("INSERT INTO server_snapshots (server_id, host, state, country_code, prev_transfer_in, prev_transfer_out, last_active, revision, updated_at) VALUES ")
+		args := make([]any, 0, len(batch)*9)
 		for i, r := range batch {
 			if i > 0 {
 				sql.WriteString(", ")
 			}
-			sql.WriteString("(?, ?, ?, ?, ?, ?, ?, ?)")
-			args = append(args, r.ServerID, r.Host, r.State, r.CountryCode, r.PrevTransferIn, r.PrevTransferOut, r.Revision, r.UpdatedAt)
+			sql.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			args = append(args, r.ServerID, r.Host, r.State, r.CountryCode, r.PrevTransferIn, r.PrevTransferOut, r.LastActive, r.Revision, r.UpdatedAt)
 		}
 		sql.WriteString(" ON CONFLICT(server_id) DO UPDATE SET host = excluded.host, state = excluded.state, country_code = excluded.country_code," +
-			" prev_transfer_in = excluded.prev_transfer_in, prev_transfer_out = excluded.prev_transfer_out," +
+			" prev_transfer_in = excluded.prev_transfer_in, prev_transfer_out = excluded.prev_transfer_out, last_active = excluded.last_active," +
 			" revision = excluded.revision, updated_at = excluded.updated_at" +
 			" WHERE excluded.revision > server_snapshots.revision")
 		if err := tx.Exec(sql.String(), args...).Error; err != nil {

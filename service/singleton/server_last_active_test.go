@@ -1,7 +1,6 @@
 package singleton
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -58,18 +57,22 @@ func TestNewServerClassRestoresPersistedLastActive(t *testing.T) {
 // report, so a recent one stays recent; a time ahead of the clock is dropped
 // so that clients judging online by last_active do not show the server online
 // until the clock catches up.
-func TestPersistedLastActiveBounds(t *testing.T) {
+func TestRestoredLastActiveBounds(t *testing.T) {
 	setupOnlineHistoryTestDB(t)
 	now := time.Now().Truncate(time.Second)
+	restore := func() time.Time {
+		t.Helper()
+		return boundRestoredLastActive(onlineHistoryLastActive([]uint64{1})[1], now)
+	}
 
-	require.True(t, persistedLastActive(1, now).IsZero())
+	require.True(t, restore().IsZero())
 
 	future := model.OnlineSession{ServerID: 1, StartedAt: now.Add(-time.Minute), LastActiveAt: now.Add(time.Hour), Ongoing: true}
 	require.NoError(t, DB.Create(&future).Error)
-	require.True(t, persistedLastActive(1, now).IsZero())
+	require.True(t, restore().IsZero())
 
 	require.NoError(t, DB.Model(&future).Update("last_active_at", now.Add(-10*time.Second).UTC()).Error)
-	restored := persistedLastActive(1, now)
+	restored := restore()
 	require.True(t, restored.Equal(now.Add(-10*time.Second)))
 	// Same location as times set by reports, so both serialize alike.
 	require.Equal(t, time.Local, restored.Location())
@@ -103,14 +106,74 @@ func TestRestoredLastActiveIsReplacedByReports(t *testing.T) {
 	require.True(t, runtime.LastActive.Equal(reported))
 }
 
-func TestPersistedLastActiveUsesIndex(t *testing.T) {
+func TestOnlineHistoryLastActiveUsesIndex(t *testing.T) {
 	setupOnlineHistoryTestDB(t)
-	query := DB.ToSQL(func(tx *gorm.DB) *gorm.DB {
-		return latestOnlineSession(tx, 1).Pluck("last_active_at", &[]time.Time{})
+	plan := queryPlan(t, latestOnlineSessionIDsQuery, []uint64{1, 2})
+	// Only the sessions of the requested servers are read, through the index.
+	require.Contains(t, plan, "SEARCH online_sessions USING COVERING INDEX idx_online_sessions_server_started (server_id=?)", plan)
+	require.NotContains(t, plan, "SCAN online_sessions", plan)
+}
+
+// The fallback reads the latest session of every server without a snapshot
+// time in a fixed number of queries, however many servers there are.
+func TestOnlineHistoryLastActiveIsBatched(t *testing.T) {
+	setupOnlineHistoryTestDB(t)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	const servers = 30
+	ids := make([]uint64, 0, servers)
+	for id := uint64(1); id <= servers; id++ {
+		ids = append(ids, id)
+		// An older session inserted after the newer one: the newest start wins.
+		require.NoError(t, DB.Create(&model.OnlineSession{ServerID: id, StartedAt: base.Add(10 * time.Minute), LastActiveAt: base.Add(time.Duration(20+id) * time.Minute), EndedAt: base.Add(time.Duration(20+id) * time.Minute)}).Error)
+		require.NoError(t, DB.Create(&model.OnlineSession{ServerID: id, StartedAt: base, LastActiveAt: base.Add(5 * time.Minute), EndedAt: base.Add(5 * time.Minute)}).Error)
+	}
+
+	var queries int
+	count := func(*gorm.DB) { queries++ }
+	require.NoError(t, DB.Callback().Query().After("gorm:query").Register("test:count_queries", count))
+	require.NoError(t, DB.Callback().Row().After("gorm:row").Register("test:count_rows", count))
+	t.Cleanup(func() {
+		_ = DB.Callback().Query().Remove("test:count_queries")
+		_ = DB.Callback().Row().Remove("test:count_rows")
 	})
-	plan := queryPlan(t, query)
-	require.Contains(t, plan, "idx_online_sessions_server_started", plan)
-	require.False(t, strings.Contains(plan, "SCAN") || strings.Contains(plan, "TEMP B-TREE"), plan)
+
+	times := onlineHistoryLastActive(append(ids, 999)) // 999 has no session
+	require.Equal(t, 2, queries, "one query for the session ids and one for their times")
+	require.Len(t, times, servers)
+	for _, id := range ids {
+		want := base.Add(time.Duration(20+id) * time.Minute)
+		require.True(t, times[id].Equal(want), "server %d: got %v, want %v", id, times[id], want)
+	}
+}
+
+// The snapshot's last report time is restored first; servers without one fall
+// back to the online history.
+func TestRestoredLastActivePrefersTheSnapshot(t *testing.T) {
+	setupOnlineHistoryTestDB(t)
+	restoreServerLookups(t)
+	require.NoError(t, DB.AutoMigrate(&model.ServerSnapshot{}))
+	require.NoError(t, DB.Exec("INSERT INTO servers (id, name, uuid) VALUES (2, 'server-2', 'online-history-test-2'), (3, 'server-3', 'online-history-test-3')").Error)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	snapshotTime := base.Add(40 * time.Minute)
+	historyTime := base.Add(30 * time.Minute)
+	for id := uint64(1); id <= 3; id++ {
+		require.NoError(t, DB.Create(&model.OnlineSession{ServerID: id, StartedAt: base, LastActiveAt: historyTime, EndedAt: historyTime}).Error)
+	}
+	require.NoError(t, upsertServerSnapshots(DB, []model.ServerSnapshot{
+		{ServerID: 1, LastActive: snapshotTime.UTC(), Revision: 1, UpdatedAt: time.Now()},
+		// A snapshot without a time, e.g. written after an Agent restart.
+		{ServerID: 2, Revision: 2, UpdatedAt: time.Now()},
+	}))
+
+	sc := NewServerClass()
+	for id, want := range map[uint64]time.Time{1: snapshotTime, 2: historyTime, 3: historyTime} {
+		s, ok := sc.Get(id)
+		require.True(t, ok)
+		runtime := s.RuntimeSnapshot()
+		require.True(t, runtime.LastActive.Equal(want), "server %d: got %v, want %v", id, runtime.LastActive, want)
+		require.Equal(t, time.Local, runtime.LastActive.Location(), "server %d", id)
+		require.False(t, runtime.Reporting, "server %d", id)
+	}
 }
 
 // An Agent disconnects shortly before the dashboard restarts and has not
