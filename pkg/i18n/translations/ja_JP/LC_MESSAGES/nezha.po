@@ -323,3 +323,7 @@ msgstr "自動クリーンアップの保持日数は 0 または %d から %d �
 #: cmd/dashboard/controller/database.go:129
 msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
 msgstr "再起動時にデータベースを圧縮するための空きディスク容量が不足しています。何も削除されていません"
+
+#: cmd/dashboard/controller/ddns.go:242
+msgid "unsupported DDNS provider"
+msgstr "サポートされていない DDNS プロバイダー"

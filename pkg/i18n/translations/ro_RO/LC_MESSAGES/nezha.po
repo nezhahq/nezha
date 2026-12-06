@@ -324,3 +324,7 @@ msgstr "zilele de păstrare pentru curățarea automată trebuie să fie 0 sau �
 #: cmd/dashboard/controller/database.go:129
 msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
 msgstr "spațiu liber pe disc insuficient pentru compactarea bazei de date la repornire; nu a fost șters nimic"
+
+#: cmd/dashboard/controller/ddns.go:242
+msgid "unsupported DDNS provider"
+msgstr "furnizor DDNS neacceptat"

@@ -324,3 +324,7 @@ msgstr "кількість днів зберігання для автомати
 #: cmd/dashboard/controller/database.go:129
 msgid "not enough free disk space to compact the database while restarting; nothing was deleted"
 msgstr "недостатньо вільного місця на диску для стиснення бази даних під час перезапуску; нічого не видалено"
+
+#: cmd/dashboard/controller/ddns.go:242
+msgid "unsupported DDNS provider"
+msgstr "непідтримуваний DDNS-провайдер"

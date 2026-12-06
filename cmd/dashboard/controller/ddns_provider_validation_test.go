@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"io/fs"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -107,5 +108,17 @@ func TestUnsupportedDDNSProviderErrorIsTranslated(t *testing.T) {
 	} {
 		singleton.Localizer = i18n.NewLocalizer(lang, "nezha", "translations", i18n.Translations)
 		require.EqualError(t, validateDDNSProvider("bogus"), want, lang)
+	}
+
+	// Every catalogue shipped with the dashboard translates the message.
+	entries, err := fs.ReadDir(i18n.Translations, "translations")
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == "en_US" {
+			continue
+		}
+		singleton.Localizer = i18n.NewLocalizer(entry.Name(), "nezha", "translations", i18n.Translations)
+		require.NotEqual(t, "unsupported DDNS provider", validateDDNSProvider("bogus").Error(), entry.Name())
 	}
 }
