@@ -275,7 +275,8 @@ type coverMode uint8
 const (
 	// coverModePinnedByCaller: dispatch 阶段不按 servers 字段做 fan-out，
 	// 真实目标在 fire 时由外部信号（如告警触发者 server）钉死。代表：
-	// CronCoverAlertTrigger。PAT 在这里不做额外收口。
+	// CronCoverAlertTrigger。这里不做收口，受限 PAT 在写侧就不能写入这种
+	// cover（rejectImplicitCoverForLimitedPATWithOwner，GHSA-r2m8-cp2w-jgp2）。
 	coverModePinnedByCaller coverMode = iota
 
 	// coverModeAllMinusDeny: dispatch 时取 owner 全量 server 集合，再减去
@@ -443,9 +444,9 @@ func serviceCoverMode(cover uint8) coverMode {
 // empty under non-CoverAll modes — that's allow-list semantics, safe — or
 // (b) under CronCoverAll, supply a deny-list that already covers every
 // owner-visible server outside the PAT whitelist, otherwise CronTrigger fans
-// out to those servers. Alert triggers stay unrestricted because their
-// dispatch boundary is enforced by Cron.HasPermission against the trigger
-// server id.
+// out to those servers. A limited PAT cannot write CronCoverAlertTrigger at
+// all (GHSA-r2m8-cp2w-jgp2): the cron runs on whichever server fires an owner
+// alert rule or service monitor, and those are not bounded by the PAT.
 func rejectImplicitCoverForLimitedPAT(c *gin.Context, cover uint8, denyServers []uint64) error {
 	return rejectImplicitCoverForLimitedPATWithOwner(c, cover, denyServers, getUid(c))
 }
@@ -461,10 +462,14 @@ func rejectImplicitCoverForLimitedPAT(c *gin.Context, cover uint8, denyServers [
 // 实现层只是把参数翻译到共享底座 assertPATCoverFanoutWithinWhitelist 上；
 // 写侧/运行时入口共用同一裁决，避免两边语义漂移。
 func rejectImplicitCoverForLimitedPATWithOwner(c *gin.Context, cover uint8, denyServers []uint64, ownerUID uint64) error {
-	// 写侧只关心 CronCoverAll 的 deny-list 是否充分——CoverIgnoreAll 的
-	// allow-list 在 checkCronServerListPermission 已经过 Server.HasPermission
-	// 收口；CoverAlertTrigger 在 fire 时再校验。保留这条提前 return 与
-	// 老语义完全一致，避免重复 403。
+	// GHSA-r2m8-cp2w-jgp2：告警触发任务在 fire 时只校验 owner，不校验 PAT
+	// 白名单。owner 的告警规则/服务监控可以覆盖白名单外的服务器，所以受限
+	// PAT 不得写入告警触发任务的命令，否则命令会在白名单外执行。
+	if cover == model.CronCoverAlertTrigger && patHasServerWhitelist(c) {
+		return singleton.Localizer.ErrorT("permission denied")
+	}
+	// CoverIgnoreAll 的 allow-list 在 checkCronServerListPermission 已经过
+	// Server.HasPermission 收口，这里只检查 CronCoverAll 的 deny-list。
 	if cover != model.CronCoverAll {
 		return nil
 	}
