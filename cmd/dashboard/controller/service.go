@@ -400,7 +400,7 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 	allServices := singleton.ServiceSentinelShared.GetSortedList()
 	services := make([]*model.Service, 0, len(allServices))
 	for _, s := range allServices {
-		if userCanViewService(c, s) {
+		if (s.Type == model.TaskTypeICMPPing || s.Type == model.TaskTypeTCPPing) && userCanViewService(c, s) {
 			services = append(services, s)
 		}
 	}

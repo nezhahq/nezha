@@ -439,6 +439,74 @@ func TestSQLiteDownsampleMatchesTSDBChartShape(t *testing.T) {
 	singleton.TSDBShared = nil
 }
 
+func TestServerServiceHistoryIncludesOnlyPingMonitors(t *testing.T) {
+	setupServiceHistoryDBFixture(t, &model.Server{Common: model.Common{ID: 1, UserID: 100}, Name: "srv-1"})
+
+	tsdbInst, err := tsdb.Open(&tsdb.Config{
+		DataPath:      filepath.Join(t.TempDir(), "tsdb"),
+		RetentionDays: 35,
+		DedupInterval: time.Second,
+	})
+	require.NoError(t, err)
+	defer tsdbInst.Close()
+
+	now := time.Now().UTC().Add(-time.Hour)
+	var pingIDs []uint64
+	var httpID uint64
+	for _, monitor := range []struct {
+		name   string
+		typ    uint8
+		target string
+	}{
+		{"http-get", model.TaskTypeHTTPGet, "https://example.com"},
+		{"icmp-ping", model.TaskTypeICMPPing, "example.com"},
+		{"tcp-ping", model.TaskTypeTCPPing, "example.com:443"},
+	} {
+		svc := addTestService(t, &model.Service{
+			Common: model.Common{UserID: 100},
+			Name:   monitor.name,
+			Type:   monitor.typ,
+			Target: monitor.target,
+			Cover:  model.ServiceCoverAll,
+		})
+		require.NoError(t, tsdbInst.WriteServiceMetrics(&tsdb.ServiceMetrics{
+			ServiceID: svc.ID, ServerID: 1, Timestamp: now, Delay: 10, Successful: true,
+		}))
+		if monitor.typ == model.TaskTypeHTTPGet {
+			httpID = svc.ID
+		} else {
+			pingIDs = append(pingIDs, svc.ID)
+			require.NoError(t, singleton.DB.Create(&model.ServiceHistory{
+				ServiceID: svc.ID, ServerID: 1, CreatedAt: now, AvgDelay: 10, Up: 1,
+			}).Error)
+		}
+	}
+	tsdbInst.Flush()
+
+	member := &model.User{Common: model.Common{ID: 100}, Role: model.RoleMember}
+	for _, backend := range []struct {
+		name string
+		db   *tsdb.TSDB
+	}{{"SQLite", nil}, {"TSDB", tsdbInst}} {
+		t.Run(backend.name, func(t *testing.T) {
+			singleton.TSDBShared = backend.db
+			history, err := listServerServices(newHistoryGinContext(1, "1d", member))
+			require.NoError(t, err)
+			var ids []uint64
+			for _, service := range history {
+				ids = append(ids, service.ServiceID)
+			}
+			require.ElementsMatch(t, pingIDs, ids)
+		})
+	}
+
+	singleton.TSDBShared = tsdbInst
+	httpHistory, err := getServiceHistory(newHistoryGinContext(httpID, "1d", member))
+	require.NoError(t, err)
+	require.Len(t, httpHistory.Servers, 1)
+	require.NotEmpty(t, httpHistory.Servers[0].Stats.DataPoints)
+}
+
 func TestDownsampleQueriesUseServiceHistoryIndexes(t *testing.T) {
 	setupServiceHistoryDBFixture(t)
 	now := time.Now().UTC().Add(-7 * 24 * time.Hour)
