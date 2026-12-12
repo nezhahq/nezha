@@ -18,11 +18,20 @@ import (
 // insertWAFFailure stores one failure record as BlockIP would have written it ageSeconds ago.
 func insertWAFFailure(t *testing.T, db *gorm.DB, ip string, id int64, reason uint8, ageSeconds, count uint64) {
 	t.Helper()
+	insertWAFFailureAt(t, db, ip, id, reason, uint64(time.Now().Unix())-ageSeconds, count)
+}
+
+// insertWAFFailureAt stores one failure record with the given block timestamp.
+// Tests that compare exact times must use it: a slow runner (Windows CI took
+// over five seconds for these inserts) moves the clock between the inserts
+// and the expected values when each insert reads the clock itself.
+func insertWAFFailureAt(t *testing.T, db *gorm.DB, ip string, id int64, reason uint8, timestamp, count uint64) {
+	t.Helper()
 	binary, err := utils.IPStringToBinary(ip)
 	require.NoError(t, err)
 	require.NoError(t, db.Create(&WAF{
 		IP: binary, BlockIdentifier: id, BlockReason: reason,
-		BlockTimestamp: uint64(time.Now().Unix()) - ageSeconds, Count: count,
+		BlockTimestamp: timestamp, Count: count,
 	}).Error)
 }
 
@@ -223,17 +232,17 @@ func TestWAFPruneKeepsIPv6RecordsThatStillCountTowardsARangeBlock(t *testing.T) 
 
 func TestWAFListGroupsIPv6RecordsPerSlash64(t *testing.T) {
 	db := newWAFTestDB(t)
-	insertWAFFailure(t, db, "2001:db8:1:1::1", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 300, 2)
-	insertWAFFailure(t, db, "2001:db8:1:1::2", BlockIDUnknownUser, WAFBlockReasonTypeBruteForceOauth2, 200, 3)
-	insertWAFFailure(t, db, "2001:db8:1:1::3", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 50, 1)
-	insertWAFFailure(t, db, "192.0.2.1", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 100, 1)
-	insertWAFFailure(t, db, "192.0.2.2", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 400, ^uint64(0)>>1)
-	insertWAFFailure(t, db, "192.0.2.2", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 400, 1)
+	now := uint64(time.Now().Unix())
+	insertWAFFailureAt(t, db, "2001:db8:1:1::1", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, now-300, 2)
+	insertWAFFailureAt(t, db, "2001:db8:1:1::2", BlockIDUnknownUser, WAFBlockReasonTypeBruteForceOauth2, now-200, 3)
+	insertWAFFailureAt(t, db, "2001:db8:1:1::3", BlockIDToken, WAFBlockReasonTypeBruteForceToken, now-50, 1)
+	insertWAFFailureAt(t, db, "192.0.2.1", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, now-100, 1)
+	insertWAFFailureAt(t, db, "192.0.2.2", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, now-400, ^uint64(0)>>1)
+	insertWAFFailureAt(t, db, "192.0.2.2", BlockIDToken, WAFBlockReasonTypeBruteForceToken, now-400, 1)
 
 	groups, total, err := ListWAFBlockRecordGroups(db, 3, 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(5), total)
-	now := uint64(time.Now().Unix())
 	require.Equal(t, []WAFBlockRecordGroup{
 		{Range: netip.MustParsePrefix("2001:db8:1:1::/64"), BlockIdentifier: BlockIDToken, BlockReason: WAFBlockReasonTypeBruteForceToken, BlockTimestamp: now - 50, Count: 1},
 		{Range: netip.MustParsePrefix("192.0.2.1/32"), BlockIdentifier: BlockIDUnknownUser, BlockReason: WAFBlockReasonTypeLoginFail, BlockTimestamp: now - 100, Count: 1},
@@ -318,7 +327,6 @@ func TestWAFLookupsUseThePrimaryKeyIndex(t *testing.T) {
 // it reports must be when that stops, not the failure count to the fourth
 // power: 48 failures would otherwise report a /32 block of two months.
 func TestWAFRangeBlockReportsWhenItsFailuresLeaveTheWindow(t *testing.T) {
-	now := uint64(time.Now().Unix())
 	status := func(t *testing.T, db *gorm.DB, ip string) WAFBlockStatus {
 		t.Helper()
 		s, err := GetWAFBlockStatus(db, ip)
@@ -329,38 +337,41 @@ func TestWAFRangeBlockReportsWhenItsFailuresLeaveTheWindow(t *testing.T) {
 
 	t.Run("the window ends first", func(t *testing.T) {
 		db := newWAFTestDB(t)
+		failedAt := uint64(time.Now().Unix()) - 100
 		for i := range wafProviderBlockFailures {
-			insertWAFFailure(t, db, fmt.Sprintf("2001:db8:%x:%x::1", i/10, i%10), BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 100, 1)
+			insertWAFFailureAt(t, db, fmt.Sprintf("2001:db8:%x:%x::1", i/10, i%10), BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, failedAt, 1)
 		}
 		s := status(t, db, "2001:db8:ff::1")
 		require.Equal(t, "2001:db8::/32", s.Range.String())
-		require.InDelta(t, now-100+wafRangeBlockWindowSeconds, s.Until, 2)
+		require.Equal(t, failedAt+wafRangeBlockWindowSeconds, s.Until)
 	})
 
 	t.Run("the block ends first", func(t *testing.T) {
 		db := newWAFTestDB(t)
+		failedAt := uint64(time.Now().Unix()) - 100
 		for i := range wafNetworkBlockFailures {
-			insertWAFFailure(t, db, fmt.Sprintf("2001:db8:1:%x::1", i), BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 100, 1)
+			insertWAFFailureAt(t, db, fmt.Sprintf("2001:db8:1:%x::1", i), BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, failedAt, 1)
 		}
 		s := status(t, db, "2001:db8:1:ff::1")
 		require.Equal(t, "2001:db8:1::/48", s.Range.String())
 		// 12^4 s is shorter than the window.
-		require.InDelta(t, now-100+wafNetworkBlockFailures*wafNetworkBlockFailures*wafNetworkBlockFailures*wafNetworkBlockFailures, s.Until, 2)
+		require.Equal(t, failedAt+wafNetworkBlockFailures*wafNetworkBlockFailures*wafNetworkBlockFailures*wafNetworkBlockFailures, s.Until)
 	})
 
 	t.Run("old failures leave the window first", func(t *testing.T) {
 		db := newWAFTestDB(t)
 		const twentyHours = 20 * 60 * 60
+		now := uint64(time.Now().Unix())
 		for i := range wafNetworkBlockFailures {
-			age := uint64(100)
+			failedAt := now - 100
 			if i < wafNetworkBlockFailures/2 {
-				age = twentyHours
+				failedAt = now - twentyHours
 			}
-			insertWAFFailure(t, db, fmt.Sprintf("2001:db8:1:%x::1", i), BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, age, 1)
+			insertWAFFailureAt(t, db, fmt.Sprintf("2001:db8:1:%x::1", i), BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, failedAt, 1)
 		}
 		// Once the older half leaves the window the /48 has too few failures.
 		s := status(t, db, "2001:db8:1:ff::1")
 		require.Equal(t, "2001:db8:1::/48", s.Range.String())
-		require.InDelta(t, now-twentyHours+wafRangeBlockWindowSeconds, s.Until, 2)
+		require.Equal(t, now-twentyHours+wafRangeBlockWindowSeconds, s.Until)
 	})
 }

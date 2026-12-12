@@ -62,6 +62,11 @@ func TestWafRefusesFreshAddressesOfABlockedSlash64BeforeTheHandler(t *testing.T)
 	// The first attempt from a fresh address reaches the handler and blocks the /64.
 	require.Equal(t, http.StatusOK, login("2001:db8:1:1::1"))
 	require.Equal(t, 1, handled)
+	// One failure blocks for only three seconds, which a slow runner can use
+	// up before the loop below ends; four more make it 5^4 seconds.
+	for range 4 {
+		require.NoError(t, model.BlockIP(db, "2001:db8:1:1::1", model.WAFBlockReasonTypeLoginFail, model.BlockIDUnknownUser))
+	}
 
 	// Every other address of the /64 is refused while the block lasts.
 	for i := range 20 {
