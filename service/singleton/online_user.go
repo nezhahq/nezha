@@ -34,7 +34,8 @@ func BlockByIPs(ipList []string) error {
 			return err
 		}
 		for _, user := range OnlineUserMap {
-			if user.IP == ip && user.Conn != nil {
+			// The block covers the whole range (an IPv6 /64), not only this address.
+			if model.SameWAFBlockRange(user.IP, ip) && user.Conn != nil {
 				user.Conn.Close()
 			}
 		}

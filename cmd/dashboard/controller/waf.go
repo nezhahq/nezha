@@ -1,8 +1,6 @@
 package controller
 
 import (
-	"net"
-	"slices"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -34,26 +32,34 @@ func listBlockedAddress(c *gin.Context) (*model.Value[[]*model.WAFApiMock], erro
 		offset = 0
 	}
 
-	var waf []*model.WAF
-	if err := singleton.DB.Order("block_timestamp DESC").Limit(limit).Offset(offset).Find(&waf).Error; err != nil {
+	groups, total, err := model.ListWAFBlockRecordGroups(singleton.DB, limit, offset)
+	if err != nil {
 		return nil, err
 	}
 
-	var total int64
-	if err := singleton.DB.Model(&model.WAF{}).Count(&total).Error; err != nil {
-		return nil, err
+	value := make([]*model.WAFApiMock, 0, len(groups))
+	for _, group := range groups {
+		entry := &model.WAFApiMock{
+			IP:              model.WAFRangeString(group.Range),
+			BlockIdentifier: group.BlockIdentifier,
+			BlockReason:     group.BlockReason,
+			BlockTimestamp:  group.BlockTimestamp,
+			Count:           group.Count,
+		}
+		// A range block can cover an entry whose own failures have expired.
+		status, err := model.GetWAFBlockStatus(singleton.DB, group.Range.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		if status.Blocked() {
+			entry.BlockedRange = model.WAFRangeString(status.Range)
+			entry.BlockedUntil = status.Until
+		}
+		value = append(value, entry)
 	}
 
 	return &model.Value[[]*model.WAFApiMock]{
-		Value: slices.Collect(utils.ConvertSeq(slices.Values(waf), func(e *model.WAF) *model.WAFApiMock {
-			return &model.WAFApiMock{
-				IP:              net.IP(e.IP).String(),
-				BlockIdentifier: e.BlockIdentifier,
-				BlockReason:     e.BlockReason,
-				BlockTimestamp:  e.BlockTimestamp,
-				Count:           e.Count,
-			}
-		})),
+		Value: value,
 		Pagination: model.Pagination{
 			Offset: offset,
 			Limit:  limit,
@@ -69,7 +75,7 @@ func listBlockedAddress(c *gin.Context) (*model.Value[[]*model.WAFApiMock], erro
 // @Description Edit server
 // @Tags admin required
 // @Accept json
-// @Param request body []string true "block list"
+// @Param request body []string true "addresses or prefixes to unblock; an IPv6 address unblocks its /64"
 // @Produce json
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /batch-delete/waf [patch]

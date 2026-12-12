@@ -42,15 +42,15 @@ func TestPruneExpiredBlocksKeepsActiveAndManualBlocks(t *testing.T) {
 		return WAF{IP: binary, BlockIdentifier: id, BlockReason: reason, BlockTimestamp: now - age, Count: count}
 	}
 	records := []WAF{
-		record("192.0.2.1", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 10, 1),             // 3 s block is over
-		record("2001:db8::1", BlockIDgRPC, WAFBlockReasonTypeAgentAuthFail, 700, 5),             // 5^4 s block is over
-		record("192.0.2.2", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 10, 5),             // 5^4 s block is not over
-		record("192.0.2.3", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 100, 1),            // counted together with the next one:
-		record("192.0.2.3", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 10, 4),             // (1+4)^4 s from here, not over
-		record("192.0.2.4", BlockIDManual, WAFBlockReasonTypeManual, 400*24*3600, 99999),        // manual block never ends
-		record("192.0.2.4", 1, WAFBlockReasonTypeLoginFail, 400*24*3600, 1),                     // kept with the manual block
-		record("192.0.2.5", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 10, ^uint64(0)>>1), // saturates like powAdd
-		record("192.0.2.5", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 10, ^uint64(0)>>1), // integer SUM would overflow
+		record("192.0.2.1", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 10, 1),                            // 3 s block is over
+		record("2001:db8::1", BlockIDgRPC, WAFBlockReasonTypeAgentAuthFail, wafRangeBlockWindowSeconds+700, 5), // 5^4 s block is over; IPv6 records also wait out the range block window
+		record("192.0.2.2", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 10, 5),                            // 5^4 s block is not over
+		record("192.0.2.3", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 100, 1),                           // counted together with the next one:
+		record("192.0.2.3", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 10, 4),                            // (1+4)^4 s from here, not over
+		record("192.0.2.4", BlockIDManual, WAFBlockReasonTypeManual, 400*24*3600, 99999),                       // manual block never ends
+		record("192.0.2.4", 1, WAFBlockReasonTypeLoginFail, 400*24*3600, 1),                                    // kept with the manual block
+		record("192.0.2.5", BlockIDToken, WAFBlockReasonTypeBruteForceToken, 10, ^uint64(0)>>1),                // saturates like powAdd
+		record("192.0.2.5", BlockIDUnknownUser, WAFBlockReasonTypeLoginFail, 10, ^uint64(0)>>1),                // integer SUM would overflow
 	}
 	require.NoError(t, db.Create(&records).Error)
 
@@ -75,10 +75,12 @@ func TestPruneExpiredBlocksKeepsActiveAndManualBlocks(t *testing.T) {
 func TestPruneExpiredBlocksDeletesMoreThanOneBatch(t *testing.T) {
 	db := newWAFTestDB(t)
 	const addresses = 10500
-	stale := uint64(time.Now().Unix()) - 10
+	// IPv6 failures count per /64 and towards range blocks for a window, so
+	// each record is in its own /64 and older than the window.
+	stale := uint64(time.Now().Unix()) - wafRangeBlockWindowSeconds - 10
 	records := make([]WAF, 0, addresses)
 	for i := range addresses {
-		binary, err := utils.IPStringToBinary(fmt.Sprintf("2001:db8:1::%x", i+1))
+		binary, err := utils.IPStringToBinary(fmt.Sprintf("2001:db8:1:%x::1", i+1))
 		require.NoError(t, err)
 		records = append(records, WAF{IP: binary, BlockIdentifier: BlockIDToken, BlockReason: WAFBlockReasonTypeBruteForceToken, BlockTimestamp: stale, Count: 1})
 	}
