@@ -469,16 +469,18 @@ func TestServerServiceHistoryIncludesOnlyPingMonitors(t *testing.T) {
 			Target: monitor.target,
 			Cover:  model.ServiceCoverAll,
 		})
+		// Both backends hold a per-server sample for every type, so each
+		// subtest fails if the type filter is removed.
 		require.NoError(t, tsdbInst.WriteServiceMetrics(&tsdb.ServiceMetrics{
 			ServiceID: svc.ID, ServerID: 1, Timestamp: now, Delay: 10, Successful: true,
 		}))
+		require.NoError(t, singleton.DB.Create(&model.ServiceHistory{
+			ServiceID: svc.ID, ServerID: 1, CreatedAt: now, AvgDelay: 10, Up: 1,
+		}).Error)
 		if monitor.typ == model.TaskTypeHTTPGet {
 			httpID = svc.ID
 		} else {
 			pingIDs = append(pingIDs, svc.ID)
-			require.NoError(t, singleton.DB.Create(&model.ServiceHistory{
-				ServiceID: svc.ID, ServerID: 1, CreatedAt: now, AvgDelay: 10, Up: 1,
-			}).Error)
 		}
 	}
 	tsdbInst.Flush()
