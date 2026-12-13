@@ -864,7 +864,7 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 	}
 	cs = currentService
 
-	if mh.Type == model.TaskTypeTCPPing || mh.Type == model.TaskTypeICMPPing {
+	if model.IsPingMonitorType(mh.Type) {
 		// TCP/ICMP Ping 使用平均值计算后再写入
 		serviceTcpMap, ok := ss.serviceResponsePing[mh.GetId()]
 		if !ok {

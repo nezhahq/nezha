@@ -53,6 +53,12 @@ func IsServiceMonitorType(t uint64) bool {
 	}
 }
 
+// IsPingMonitorType reports whether t is a network-latency probe (ICMP or TCP
+// ping). Only these types belong in a server's network latency chart.
+func IsPingMonitorType(t uint64) bool {
+	return t == TaskTypeICMPPing || t == TaskTypeTCPPing
+}
+
 // ValidateServiceMonitorType returns an actionable error at API, model, and
 // scheduler boundaries. Keeping the check in model avoids a future caller
 // accidentally turning a monitor-only capability into Agent command/config

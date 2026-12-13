@@ -400,7 +400,11 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 	allServices := singleton.ServiceSentinelShared.GetSortedList()
 	services := make([]*model.Service, 0, len(allServices))
 	for _, s := range allServices {
-		if userCanViewService(c, s) {
+		// Filter by type before choosing a backend: TSDB stores per-server
+		// samples for every monitor type, including HTTP GET, while SQLite
+		// stores them for pings only. Without this filter HTTP GET appears in
+		// the network latency chart only when TSDB is enabled (#1175).
+		if model.IsPingMonitorType(uint64(s.Type)) && userCanViewService(c, s) {
 			services = append(services, s)
 		}
 	}
