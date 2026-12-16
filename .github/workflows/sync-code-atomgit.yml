@@ -11,8 +11,11 @@ permissions:
 jobs:
   sync-code-to-atomgit:
     runs-on: ubuntu-latest
+    # 组织 Secret 迁到 release 环境，环境只允许默认分支和 v* tag 使用：
+    # 有写权限的协作者推其他分支、改工作流也读不到这些凭据。
+    environment: release
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # 这个第三方 action 会拿到镜像仓库的 SSH 私钥，固定到提交 SHA，
       # tag 被改写时不会跟着执行新代码。
       - uses: adambirds/sync-github-to-gitlab-action@654ee4b668b2746fe8367c7c3c254b6575ee1bab # v1.1.0

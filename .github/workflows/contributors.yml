@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  # The @main action runs in a job of its own, with a read-only token and no
+  # The third-party action runs in a job of its own, with a read-only token and no
   # secrets; only its htmlList output reaches the job that holds NAIBA_PAT.
   contributors:
     runs-on: ubuntu-latest
@@ -16,7 +16,7 @@ jobs:
       htmlList: ${{ steps.contributors.outputs.htmlList }}
     steps:
       - name: Generate Contributors Images
-        uses: jaywcjlove/github-action-contributors@main
+        uses: jaywcjlove/github-action-contributors@7c055b13b82a59453e7419efffc0df86015ae0b9 # v2.2.0
         id: contributors
         with:
           filter-author: (renovate\[bot\]|renovate-bot|dependabot\[bot\])
@@ -28,8 +28,11 @@ jobs:
   update-readme:
     needs: contributors
     runs-on: ubuntu-latest
+    # 组织 Secret 迁到 release 环境，环境只允许默认分支和 v* tag 使用：
+    # 有写权限的协作者推其他分支、改工作流也读不到这些凭据。
+    environment: release
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name }}
           persist-credentials: false

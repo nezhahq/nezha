@@ -41,7 +41,7 @@ jobs:
 
       - run: git config --global --add safe.directory /__w/nezha/nezha
 
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Prepare frontends' dists
         run: |
@@ -55,7 +55,7 @@ jobs:
           wget -qO pkg/geoip/geoip.db https://ipinfo.io/data/free/country.mmdb?token=${IPINFO_TOKEN}
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "^1.26.6"
 
@@ -68,7 +68,7 @@ jobs:
       - name: Cache zstd for s390x
         if: matrix.goarch == 's390x'
         id: cache-zstd
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/zstd-s390x
           key: zstd-s390x-v1.5.7
@@ -104,7 +104,7 @@ jobs:
 
       - name: Build with tag
         if: contains(github.ref, 'refs/tags/')
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -116,7 +116,7 @@ jobs:
 
       - name: Build snapshot
         if: contains(github.ref, 'refs/tags/') == false
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -127,7 +127,7 @@ jobs:
           args: build --single-target --clean --skip=validate --snapshot
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dashboard-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
@@ -143,7 +143,7 @@ jobs:
       actions: write # 触发镜像站同步 workflow
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./assets
 
@@ -157,7 +157,7 @@ jobs:
           done
 
       - name: Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: "assets/*/*/*.zip"
           generate_release_notes: true
@@ -187,14 +187,17 @@ jobs:
     if: github.event_name == 'push'
     needs: build
     name: Release Docker images
+    # 只有 tag 发版要登录阿里云镜像仓库，才进入持有 ALI_* 的 release 环境；
+    # dev 分支快照不用这些凭据，表达式结果为空字符串时 job 不关联任何环境。
+    environment: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || '' }}
     permissions:
       contents: read
       packages: write # 推送 GHCR 镜像
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./assets
 
@@ -215,7 +218,7 @@ jobs:
         id: extract_branch
 
       - name: Log into GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
@@ -223,17 +226,17 @@ jobs:
 
       - name: Log in to the AliyunCS
         if: contains(github.ref, 'refs/tags/')
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: registry.cn-shanghai.aliyuncs.com
           username: ${{ secrets.ALI_USER }}
           password: ${{ secrets.ALI_PAT }}
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Set up image name
         run: |
@@ -248,7 +251,7 @@ jobs:
 
       - name: Build dasbboard image And Push with tag
         if: contains(github.ref, 'refs/tags/')
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
@@ -267,7 +270,7 @@ jobs:
 
       - name: Build dasbboard image And Push snapshot
         if: contains(github.ref, 'refs/tags/') == false
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile

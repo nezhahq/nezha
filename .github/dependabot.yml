@@ -15,6 +15,9 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # 新版本发布满 7 天才升级，避开刚被投毒、还没被发现的版本（action 已按 SHA 固定）
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:
