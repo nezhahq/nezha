@@ -45,7 +45,7 @@ Is Nezha not in your language, or the translation is incorrect or incomplete? Ge
 | ![user](.github/user-frontend.20241128.png)  | ![admin](.github/admin-frontend.20241220.jpg)  |
 | [hamster1963/nezha-dash](https://github.com/hamster1963/nezha-dash)  | [nezhahq/admin-frontend](https://github.com/nezhahq/admin-frontend)  |
 
-add your theme to [service/singleton/frontend-templates.yaml](service/singleton/frontend-templates.yaml)
+add your theme to [service/singleton/frontend-templates.yaml](service/singleton/frontend-templates.yaml) and pin its `dist.zip` with `script/update-frontend-template.sh <path> <version>`
 
 ## Contributors
 

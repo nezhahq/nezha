@@ -44,4 +44,6 @@ dist.zip
 
 ## 开发与发版
 
-此功能需要配套的 `admin-frontend` 页面。正式发版时，先在管理前端仓库创建 tag 触发 release，再更新本仓库 `service/singleton/frontend-templates.yaml` 中管理前端的版本并构建面板。仅发布后端而继续嵌入旧管理前端，不会出现新的管理入口。
+此功能需要配套的 `admin-frontend` 页面。正式发版时，先在管理前端仓库创建 tag 触发 release，再运行 `script/update-frontend-template.sh admin-dist <版本>` 更新本仓库 `service/singleton/frontend-templates.yaml` 中管理前端的版本，并构建面板。
+
+内置前端都会在发版构建时下载 `dist.zip` 打进面板，每一项必须用 `sha256` 固定压缩包的 SHA-256；`script/fetch-frontends.sh` 校验不一致或缺少该字段时会中止构建，防止第三方仓库替换已发布的附件。更新任何内置前端（包括新增主题）都用上面的脚本，它会下载新版本、与 GitHub 记录的附件摘要核对，并同时写入版本和 `sha256`。仅发布后端而继续嵌入旧管理前端，不会出现新的管理入口。
