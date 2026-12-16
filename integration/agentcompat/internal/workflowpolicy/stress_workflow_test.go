@@ -42,21 +42,21 @@ func TestPolicy_NezhaStressWorkflowRunsCrossRepositoryTest(t *testing.T) {
 	})
 
 	nezhaCheckout := stressJob.stepNamed(t, "Checkout Nezha revision")
-	require.Equal(t, "actions/checkout@v7.0.1", nezhaCheckout.Uses)
+	requirePinnedActionRepository(t, nezhaCheckout.Uses, "actions/checkout")
 	require.Empty(t, nezhaCheckout.With.Repository)
 	require.Empty(t, nezhaCheckout.With.Ref)
 	require.Equal(t, "nezha", nezhaCheckout.With.Path)
 	require.False(t, *nezhaCheckout.With.PersistCredentials)
 
 	agentCheckout := stressJob.stepNamed(t, "Checkout Agent repository")
-	require.Equal(t, "actions/checkout@v7.0.1", agentCheckout.Uses)
+	requirePinnedActionRepository(t, agentCheckout.Uses, "actions/checkout")
 	require.Equal(t, "nezhahq/agent", agentCheckout.With.Repository)
 	require.Empty(t, agentCheckout.With.Ref)
 	require.Equal(t, "agent", agentCheckout.With.Path)
 	require.False(t, *agentCheckout.With.PersistCredentials)
 
 	setupGo := stressJob.stepNamed(t, "Set up Go")
-	require.Equal(t, "actions/setup-go@v7", setupGo.Uses)
+	requirePinnedActionRepository(t, setupGo.Uses, "actions/setup-go")
 	require.Equal(t, "^1.26.6", setupGo.With.GoVersion)
 	require.False(t, *setupGo.With.Cache)
 

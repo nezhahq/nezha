@@ -164,11 +164,11 @@ func requireCheckoutAndSetupGo(t *testing.T, steps []qualityStep) {
 	t.Helper()
 	require.GreaterOrEqual(t, len(steps), 2)
 	checkout := steps[0]
-	require.Equal(t, "actions/checkout@v7.0.1", checkout.Uses)
+	requirePinnedActionRepository(t, checkout.Uses, "actions/checkout")
 	require.NotNil(t, checkout.With.PersistCredentials)
 	require.False(t, *checkout.With.PersistCredentials)
 	setupGo := steps[1]
-	require.Equal(t, "actions/setup-go@v7", setupGo.Uses)
+	requirePinnedActionRepository(t, setupGo.Uses, "actions/setup-go")
 	require.Equal(t, "^1.26.6", setupGo.With.GoVersion)
 	require.NotNil(t, setupGo.With.Cache)
 	require.False(t, *setupGo.With.Cache)
@@ -191,4 +191,17 @@ func readNezhaQualityWorkflow(t *testing.T) []byte {
 	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), ".github", "workflows", "test.yml"))
 	require.NoError(t, err)
 	return data
+}
+
+// requirePinnedActionRepository checks the action and that it is pinned to a
+// full commit SHA. The workflows pin every action to a SHA and Dependabot bumps
+// the SHA together with its "# vX.Y.Z" comment, so asserting an exact version
+// here would break on every Dependabot update while a tag ref (which the action
+// owner can move) would still pass.
+func requirePinnedActionRepository(t *testing.T, uses, repository string) {
+	t.Helper()
+	action, ref, found := strings.Cut(uses, "@")
+	require.True(t, found, "%s must reference an action ref", uses)
+	require.Equal(t, repository, action)
+	require.Regexp(t, `^[0-9a-f]{40}$`, ref, "%s must be pinned to a full commit SHA", repository)
 }
