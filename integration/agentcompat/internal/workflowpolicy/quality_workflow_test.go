@@ -62,6 +62,7 @@ func TestPolicy_NezhaQualityWorkflow(t *testing.T) {
 	require.Equal(t, 45, linuxJob.TimeoutMinutes)
 	requireCheckoutAndSetupGo(t, linuxJob.Steps)
 	require.Equal(t, ordinaryJob.stepNamed(t, "Generate Swagger docs").Run, linuxJob.stepNamed(t, "Generate Swagger docs").Run)
+	require.Equal(t, "bash script/i18n.sh check", linuxJob.stepNamed(t, "Check translation catalogs").Run)
 	require.Equal(t, "go test -mod=readonly -race -shuffle=on -count=1 ./...", linuxJob.stepNamed(t, "Race and shuffle tests").Run)
 	require.Equal(t, "go vet ./...", linuxJob.stepNamed(t, "Vet").Run)
 	require.Equal(t, "test -z \"$(git ls-files -co --exclude-standard '*.go' -z | xargs -0 gofmt -l)\"", linuxJob.stepNamed(t, "Check formatting").Run)

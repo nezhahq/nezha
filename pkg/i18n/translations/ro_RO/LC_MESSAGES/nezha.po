@@ -92,10 +92,8 @@ msgid "rule is not set"
 msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:193
-#, fuzzy
-#| msgid "unsupported DDNS provider"
 msgid "unsupported rule type"
-msgstr "furnizor DDNS neacceptat"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:196
 msgid "invalid rule thresholds"
@@ -167,12 +165,9 @@ msgid "invalid backup schedule: %s"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:94
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention must be between 1 and %d"
 msgstr ""
-"zilele de păstrare pentru curățarea automată trebuie să fie 0 sau între %d "
-"și %d"
 
 #: cmd/dashboard/controller/backup.go:97
 #, c-format
@@ -373,34 +368,23 @@ msgid "task id %d does not exist"
 msgstr ""
 
 #: cmd/dashboard/controller/database.go:73
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention days must be between %d and %d"
 msgstr ""
-"zilele de păstrare pentru curățarea automată trebuie să fie 0 sau între %d "
-"și %d"
 
 #: cmd/dashboard/controller/database.go:75
 msgid "service history is not stored in the SQLite database"
 msgstr ""
 
 #: cmd/dashboard/controller/database.go:77
-#, fuzzy
-#| msgid "vacuum mode must be online or restart"
 msgid "vacuum mode must be none, online or restart"
-msgstr "modul de compactare trebuie să fie online sau restart"
+msgstr ""
 
 #: cmd/dashboard/controller/database.go:79
-#, fuzzy
-#| msgid ""
-#| "not enough free disk space to compact the database while restarting; "
-#| "nothing was deleted"
 msgid ""
 "the dashboard cannot restart itself, so it cannot compact the database while "
 "restarting"
 msgstr ""
-"spațiu liber pe disc insuficient pentru compactarea bazei de date la "
-"repornire; nu a fost șters nimic"
 
 #: cmd/dashboard/controller/ddns.go:71 cmd/dashboard/controller/ddns.go:132
 msgid "the retry count must be an integer between 1 and 10"

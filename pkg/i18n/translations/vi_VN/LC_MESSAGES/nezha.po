@@ -88,16 +88,12 @@ msgid "permission denied"
 msgstr "truy cập bị từ chối"
 
 #: cmd/dashboard/controller/alertrule.go:190
-#, fuzzy
-#| msgid "cycle_start is not set"
 msgid "rule is not set"
-msgstr "cycle_start chưa được thiết lập"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:193
-#, fuzzy
-#| msgid "unsupported DDNS provider"
 msgid "unsupported rule type"
-msgstr "nhà cung cấp DDNS không được hỗ trợ"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:196
 msgid "invalid rule thresholds"
@@ -124,10 +120,8 @@ msgid "cycle_interval need to be at least 1"
 msgstr "cycle_interval cần tối thiểu là 1"
 
 #: cmd/dashboard/controller/alertrule.go:222
-#, fuzzy
-#| msgid "cycle_interval need to be at least 1"
 msgid "cycle_interval is too large"
-msgstr "cycle_interval cần tối thiểu là 1"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:225
 msgid "cycle_start is not set"
@@ -171,10 +165,9 @@ msgid "invalid backup schedule: %s"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:94
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention must be between 1 and %d"
-msgstr "số ngày lưu giữ dọn dẹp tự động phải là 0 hoặc từ %d đến %d"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:97
 #, c-format
@@ -375,32 +368,23 @@ msgid "task id %d does not exist"
 msgstr ""
 
 #: cmd/dashboard/controller/database.go:73
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention days must be between %d and %d"
-msgstr "số ngày lưu giữ dọn dẹp tự động phải là 0 hoặc từ %d đến %d"
+msgstr ""
 
 #: cmd/dashboard/controller/database.go:75
 msgid "service history is not stored in the SQLite database"
 msgstr ""
 
 #: cmd/dashboard/controller/database.go:77
-#, fuzzy
-#| msgid "vacuum mode must be online or restart"
 msgid "vacuum mode must be none, online or restart"
-msgstr "chế độ nén phải là online hoặc restart"
+msgstr ""
 
 #: cmd/dashboard/controller/database.go:79
-#, fuzzy
-#| msgid ""
-#| "not enough free disk space to compact the database while restarting; "
-#| "nothing was deleted"
 msgid ""
 "the dashboard cannot restart itself, so it cannot compact the database while "
 "restarting"
 msgstr ""
-"không đủ dung lượng đĩa trống để nén cơ sở dữ liệu khi khởi động lại; chưa "
-"xóa dữ liệu nào"
 
 #: cmd/dashboard/controller/ddns.go:71 cmd/dashboard/controller/ddns.go:132
 msgid "the retry count must be an integer between 1 and 10"
@@ -506,10 +490,9 @@ msgid "unauthorized: only 1d data available for guests"
 msgstr ""
 
 #: cmd/dashboard/controller/permissions.go:559
-#, fuzzy, c-format
-#| msgid "alert id %d does not exist"
+#, c-format
 msgid "notification group id %d does not exist"
-msgstr "cảnh báo %d không tồn tại"
+msgstr ""
 
 #: cmd/dashboard/controller/resource_reference_limits.go:139
 #, c-format
@@ -552,10 +535,9 @@ msgid "user id is required"
 msgstr ""
 
 #: cmd/dashboard/controller/server.go:481
-#, fuzzy, c-format
-#| msgid "alert id %d does not exist"
+#, c-format
 msgid "user id %d does not exist"
-msgstr "cảnh báo %d không tồn tại"
+msgstr ""
 
 #: cmd/dashboard/controller/server.go:616
 msgid "invalid metric name"

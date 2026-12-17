@@ -88,22 +88,16 @@ msgid "permission denied"
 msgstr "இசைவு மறுக்கப்பட்டது"
 
 #: cmd/dashboard/controller/alertrule.go:190
-#, fuzzy
-#| msgid "cycle_start is not set"
 msgid "rule is not set"
-msgstr "cycle_start அமைக்கப்படவில்லை"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:193
-#, fuzzy
-#| msgid "unsupported DDNS provider"
 msgid "unsupported rule type"
-msgstr "ஆதரிக்கப்படாத DDNS வழங்குநர்"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:196
-#, fuzzy
-#| msgid "invalid role"
 msgid "invalid rule thresholds"
-msgstr "தவறான பங்கு"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:206
 msgid "duration need to be at least 3"
@@ -118,20 +112,16 @@ msgid "cycle_start must be in year 2000 or later"
 msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:216
-#, fuzzy
-#| msgid "invalid role"
 msgid "invalid cycle unit"
-msgstr "தவறான பங்கு"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:219
 msgid "cycle_interval need to be at least 1"
 msgstr "cycle_interval குறைந்தது 1 ஆக இருக்க வேண்டும்"
 
 #: cmd/dashboard/controller/alertrule.go:222
-#, fuzzy
-#| msgid "cycle_interval need to be at least 1"
 msgid "cycle_interval is too large"
-msgstr "cycle_interval குறைந்தது 1 ஆக இருக்க வேண்டும்"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:225
 msgid "cycle_start is not set"
@@ -175,11 +165,9 @@ msgid "invalid backup schedule: %s"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:94
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention must be between 1 and %d"
 msgstr ""
-"தானியங்கி சுத்திகரிப்பு தக்கவைப்பு நாட்கள் 0 அல்லது %d முதல் %d வரை இருக்க வேண்டும்"
 
 #: cmd/dashboard/controller/backup.go:97
 #, c-format
@@ -223,10 +211,8 @@ msgid "another database cleanup or maintenance is in progress"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:113
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid backup name"
-msgstr "தவறான மாநில விசை"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:114
 msgid "backup password is already set; change or reset it instead"
@@ -245,10 +231,8 @@ msgid "re-enter the secret access key when changing the endpoint or bucket"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:120
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid bucket name"
-msgstr "தவறான மாநில விசை"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:121
 msgid "region is too long"
@@ -285,10 +269,8 @@ msgid "wrong backup password or recovery key"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:133
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid recovery key"
-msgstr "தவறான மாநில விசை"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:134
 msgid "the key does not belong to this backup"
@@ -331,10 +313,8 @@ msgid "backup file is corrupt or has been modified"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:146
-#, fuzzy
-#| msgid "provider not found"
 msgid "backup not found"
-msgstr "வழங்குநர் கண்டுபிடிக்கப்படவில்லை"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:147
 msgid "backups are unavailable on this dashboard"
@@ -353,10 +333,8 @@ msgid "sign in again (within the last 10 minutes) to confirm this action"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:151
-#, fuzzy
-#| msgid "code is required"
 msgid "re-authentication is required"
-msgstr "குறியீடு தேவை"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:152
 msgid "only one file can be uploaded"
@@ -390,32 +368,23 @@ msgid "task id %d does not exist"
 msgstr "பணி ஐடி %d இல்லை"
 
 #: cmd/dashboard/controller/database.go:73
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention days must be between %d and %d"
 msgstr ""
-"தானியங்கி சுத்திகரிப்பு தக்கவைப்பு நாட்கள் 0 அல்லது %d முதல் %d வரை இருக்க வேண்டும்"
 
 #: cmd/dashboard/controller/database.go:75
 msgid "service history is not stored in the SQLite database"
 msgstr ""
 
 #: cmd/dashboard/controller/database.go:77
-#, fuzzy
-#| msgid "vacuum mode must be online or restart"
 msgid "vacuum mode must be none, online or restart"
-msgstr "சுருக்க முறை online அல்லது restart ஆக இருக்க வேண்டும்"
+msgstr ""
 
 #: cmd/dashboard/controller/database.go:79
-#, fuzzy
-#| msgid ""
-#| "not enough free disk space to compact the database while restarting; "
-#| "nothing was deleted"
 msgid ""
 "the dashboard cannot restart itself, so it cannot compact the database while "
 "restarting"
 msgstr ""
-"மறுதொடக்கத்தின்போது தரவுத்தளத்தைச் சுருக்க போதுமான வட்டு இடம் இல்லை; எதுவும் நீக்கப்படவில்லை"
 
 #: cmd/dashboard/controller/ddns.go:71 cmd/dashboard/controller/ddns.go:132
 msgid "the retry count must be an integer between 1 and 10"
@@ -510,10 +479,8 @@ msgstr "சேவையகம் கிடைக்கவில்லை"
 
 #: cmd/dashboard/controller/online_history.go:47
 #: cmd/dashboard/controller/online_history_test.go:171
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid days parameter"
-msgstr "தவறான மாநில விசை"
+msgstr ""
 
 #: cmd/dashboard/controller/online_history.go:57
 #: cmd/dashboard/controller/server.go:626
@@ -523,10 +490,9 @@ msgid "unauthorized: only 1d data available for guests"
 msgstr ""
 
 #: cmd/dashboard/controller/permissions.go:559
-#, fuzzy, c-format
-#| msgid "notification id %d does not exist"
+#, c-format
 msgid "notification group id %d does not exist"
-msgstr "அறிவிப்பு ஐடி %d இல்லை"
+msgstr ""
 
 #: cmd/dashboard/controller/resource_reference_limits.go:139
 #, c-format
@@ -565,28 +531,21 @@ msgid "too many server ids (max %d)"
 msgstr ""
 
 #: cmd/dashboard/controller/server.go:470
-#, fuzzy
-#| msgid "provider is required"
 msgid "user id is required"
-msgstr "வழங்குநர் தேவை"
+msgstr ""
 
 #: cmd/dashboard/controller/server.go:481
-#, fuzzy, c-format
-#| msgid "server id %d does not exist"
+#, c-format
 msgid "user id %d does not exist"
-msgstr "சேவையக ஐடி %d இல்லை"
+msgstr ""
 
 #: cmd/dashboard/controller/server.go:616
-#, fuzzy
-#| msgid "invalid role"
 msgid "invalid metric name"
-msgstr "தவறான பங்கு"
+msgstr ""
 
 #: cmd/dashboard/controller/service.go:157
-#, fuzzy
-#| msgid "server not found"
 msgid "service not found"
-msgstr "சேவையகம் கிடைக்கவில்லை"
+msgstr ""
 
 #: cmd/dashboard/controller/service.go:571
 #, c-format
@@ -618,10 +577,8 @@ msgid "invalid role"
 msgstr "தவறான பங்கு"
 
 #: cmd/dashboard/controller/user.go:198
-#, fuzzy
-#| msgid "can't delete yourself"
 msgid "cannot delete reserved user"
-msgstr "உங்களை நீங்களே நீக்க முடியாது"
+msgstr ""
 
 #: cmd/dashboard/controller/user.go:201
 msgid "can't delete yourself"
@@ -632,10 +589,8 @@ msgid "IP Changed"
 msgstr "ஐபி மாற்றப்பட்டது"
 
 #: service/rpc/io_stream.go:99
-#, fuzzy
-#| msgid "timeout: user connection not established"
 msgid "timeout: stream endpoints not established"
-msgstr "நேரம் முடிந்தது: பயனர் இணைப்பு நிறுவப்படவில்லை"
+msgstr ""
 
 #: service/rpc/nezha.go:243
 msgid "Scheduled Task Executed Successfully"

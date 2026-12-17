@@ -89,22 +89,16 @@ msgid "permission denied"
 msgstr "доступ запрещен"
 
 #: cmd/dashboard/controller/alertrule.go:190
-#, fuzzy
-#| msgid "cycle_start is not set"
 msgid "rule is not set"
-msgstr "cycle_start не задан"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:193
-#, fuzzy
-#| msgid "unsupported DDNS provider"
 msgid "unsupported rule type"
-msgstr "неподдерживаемый DDNS-провайдер"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:196
-#, fuzzy
-#| msgid "invalid role"
 msgid "invalid rule thresholds"
-msgstr "неверная роль"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:206
 msgid "duration need to be at least 3"
@@ -119,20 +113,16 @@ msgid "cycle_start must be in year 2000 or later"
 msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:216
-#, fuzzy
-#| msgid "invalid role"
 msgid "invalid cycle unit"
-msgstr "неверная роль"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:219
 msgid "cycle_interval need to be at least 1"
 msgstr "cycle_interval должен быть не менее 1"
 
 #: cmd/dashboard/controller/alertrule.go:222
-#, fuzzy
-#| msgid "cycle_interval need to be at least 1"
 msgid "cycle_interval is too large"
-msgstr "cycle_interval должен быть не менее 1"
+msgstr ""
 
 #: cmd/dashboard/controller/alertrule.go:225
 msgid "cycle_start is not set"
@@ -176,11 +166,9 @@ msgid "invalid backup schedule: %s"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:94
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention must be between 1 and %d"
 msgstr ""
-"срок хранения для автоматической очистки должен быть 0 или от %d до %d дней"
 
 #: cmd/dashboard/controller/backup.go:97
 #, c-format
@@ -224,10 +212,8 @@ msgid "another database cleanup or maintenance is in progress"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:113
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid backup name"
-msgstr "недопустимый ключ состояния"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:114
 msgid "backup password is already set; change or reset it instead"
@@ -246,10 +232,8 @@ msgid "re-enter the secret access key when changing the endpoint or bucket"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:120
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid bucket name"
-msgstr "недопустимый ключ состояния"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:121
 msgid "region is too long"
@@ -286,10 +270,8 @@ msgid "wrong backup password or recovery key"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:133
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid recovery key"
-msgstr "недопустимый ключ состояния"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:134
 msgid "the key does not belong to this backup"
@@ -332,10 +314,8 @@ msgid "backup file is corrupt or has been modified"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:146
-#, fuzzy
-#| msgid "provider not found"
 msgid "backup not found"
-msgstr "провайдер не найден"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:147
 msgid "backups are unavailable on this dashboard"
@@ -354,10 +334,8 @@ msgid "sign in again (within the last 10 minutes) to confirm this action"
 msgstr ""
 
 #: cmd/dashboard/controller/backup.go:151
-#, fuzzy
-#| msgid "code is required"
 msgid "re-authentication is required"
-msgstr "требуется код"
+msgstr ""
 
 #: cmd/dashboard/controller/backup.go:152
 msgid "only one file can be uploaded"
@@ -391,33 +369,23 @@ msgid "task id %d does not exist"
 msgstr "задача с id %d не существует"
 
 #: cmd/dashboard/controller/database.go:73
-#, fuzzy, c-format
-#| msgid "auto cleanup retention days must be 0 or between %d and %d"
+#, c-format
 msgid "retention days must be between %d and %d"
 msgstr ""
-"срок хранения для автоматической очистки должен быть 0 или от %d до %d дней"
 
 #: cmd/dashboard/controller/database.go:75
 msgid "service history is not stored in the SQLite database"
 msgstr ""
 
 #: cmd/dashboard/controller/database.go:77
-#, fuzzy
-#| msgid "vacuum mode must be online or restart"
 msgid "vacuum mode must be none, online or restart"
-msgstr "режим сжатия должен быть online или restart"
+msgstr ""
 
 #: cmd/dashboard/controller/database.go:79
-#, fuzzy
-#| msgid ""
-#| "not enough free disk space to compact the database while restarting; "
-#| "nothing was deleted"
 msgid ""
 "the dashboard cannot restart itself, so it cannot compact the database while "
 "restarting"
 msgstr ""
-"недостаточно свободного места на диске для сжатия базы данных при "
-"перезапуске; ничего не удалено"
 
 #: cmd/dashboard/controller/ddns.go:71 cmd/dashboard/controller/ddns.go:132
 msgid "the retry count must be an integer between 1 and 10"
@@ -512,10 +480,8 @@ msgstr "сервер не найден"
 
 #: cmd/dashboard/controller/online_history.go:47
 #: cmd/dashboard/controller/online_history_test.go:171
-#, fuzzy
-#| msgid "invalid state key"
 msgid "invalid days parameter"
-msgstr "недопустимый ключ состояния"
+msgstr ""
 
 #: cmd/dashboard/controller/online_history.go:57
 #: cmd/dashboard/controller/server.go:626
@@ -525,10 +491,9 @@ msgid "unauthorized: only 1d data available for guests"
 msgstr ""
 
 #: cmd/dashboard/controller/permissions.go:559
-#, fuzzy, c-format
-#| msgid "notification id %d does not exist"
+#, c-format
 msgid "notification group id %d does not exist"
-msgstr "уведомление с id %d не существует"
+msgstr ""
 
 #: cmd/dashboard/controller/resource_reference_limits.go:139
 #, c-format
@@ -567,28 +532,21 @@ msgid "too many server ids (max %d)"
 msgstr ""
 
 #: cmd/dashboard/controller/server.go:470
-#, fuzzy
-#| msgid "provider is required"
 msgid "user id is required"
-msgstr "требуется провайдер"
+msgstr ""
 
 #: cmd/dashboard/controller/server.go:481
-#, fuzzy, c-format
-#| msgid "server id %d does not exist"
+#, c-format
 msgid "user id %d does not exist"
-msgstr "сервер с id %d не существует"
+msgstr ""
 
 #: cmd/dashboard/controller/server.go:616
-#, fuzzy
-#| msgid "invalid role"
 msgid "invalid metric name"
-msgstr "неверная роль"
+msgstr ""
 
 #: cmd/dashboard/controller/service.go:157
-#, fuzzy
-#| msgid "server not found"
 msgid "service not found"
-msgstr "сервер не найден"
+msgstr ""
 
 #: cmd/dashboard/controller/service.go:571
 #, c-format
@@ -620,10 +578,8 @@ msgid "invalid role"
 msgstr "неверная роль"
 
 #: cmd/dashboard/controller/user.go:198
-#, fuzzy
-#| msgid "can't delete yourself"
 msgid "cannot delete reserved user"
-msgstr "не может удалить сам себя"
+msgstr ""
 
 #: cmd/dashboard/controller/user.go:201
 msgid "can't delete yourself"
@@ -634,10 +590,8 @@ msgid "IP Changed"
 msgstr "IP-адрес изменен"
 
 #: service/rpc/io_stream.go:99
-#, fuzzy
-#| msgid "timeout: user connection not established"
 msgid "timeout: stream endpoints not established"
-msgstr "timeout: подключение пользователя не установлено"
+msgstr ""
 
 #: service/rpc/nezha.go:243
 msgid "Scheduled Task Executed Successfully"
