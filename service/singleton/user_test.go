@@ -16,7 +16,9 @@ func setupOnUserDeleteFixture(t *testing.T) (*ServerTransferClass, func()) {
 	t.Helper()
 	c, transferCleanup := setupTransferFixture(t)
 
-	require.NoError(t, DB.AutoMigrate(&model.Cron{}, &model.Transfer{}, &model.ServerGroupServer{}))
+	originalSecretMap := AgentSecretToUserId
+	AgentSecretToUserId = make(map[string]uint64)
+	require.NoError(t, DB.AutoMigrate(&model.User{}, &model.Cron{}, &model.Transfer{}, &model.ServerGroupServer{}))
 	originalCronShared := CronShared
 	CronShared = &CronClass{
 		class: class[uint64, *model.Cron]{list: map[uint64]*model.Cron{}},
@@ -26,6 +28,7 @@ func setupOnUserDeleteFixture(t *testing.T) (*ServerTransferClass, func()) {
 	Localizer = i18n.NewLocalizer("zh_CN", domain, "translations", i18n.Translations)
 
 	cleanup := func() {
+		AgentSecretToUserId = originalSecretMap
 		Localizer = originalLocalizer
 		CronShared = originalCronShared
 		transferCleanup()
@@ -33,7 +36,7 @@ func setupOnUserDeleteFixture(t *testing.T) (*ServerTransferClass, func()) {
 	return c, cleanup
 }
 
-func TestOnUserDeleteCancelsPendingTransfersAwayFromDeletedUser(t *testing.T) {
+func TestOrphanedTransferCannotRestoreDeletedOwner(t *testing.T) {
 	c, cleanup := setupOnUserDeleteFixture(t)
 	defer cleanup()
 
@@ -66,121 +69,131 @@ func TestOnUserDeleteCancelsPendingTransfersAwayFromDeletedUser(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, toUser, srv.GetUserID(), "precondition: pending transfer flipped owner to ToUserID")
 
-	require.NoError(t, OnUserDelete([]uint64{fromUser}, func(format string, args ...any) error {
-		return nil
-	}))
+	c.OnUsersDeleted([]uint64{fromUser})
 
-	if c.HasPending(serverID) {
-		t.Fatal("OnUserDelete on the transfer FromUserID must terminate the pending transfer so a later Cancel/Fail/Timeout cannot revert ownership to the deleted user")
-	}
-
-	if srv, ok := ServerShared.Get(serverID); ok {
-		require.NotEqual(t, fromUser, srv.GetUserID(),
-			"server owner must not be reverted to the deleted FromUserID; got owner=%d", srv.GetUserID())
-	}
-
-	if _, err := c.Cancel(tr.ID); err == nil {
-		var refreshed model.ServerTransfer
-		if err := DB.First(&refreshed, tr.ID).Error; err == nil {
-			require.NotEqual(t, model.ServerTransferStatusPending, refreshed.Status,
-				"after OnUserDelete a subsequent Cancel must not leave the transfer Pending")
-			if srv, ok := ServerShared.Get(serverID); ok {
-				require.NotEqual(t, fromUser, srv.GetUserID(),
-					"a late Cancel against the terminated transfer must not revert server.UserID to the deleted FromUserID; got owner=%d", srv.GetUserID())
-			}
-		}
-	}
-}
-
-// Deleting the destination user of a Pending transfer must hand the server
-// back to its source user, as a cancel would: Register attributed it to the
-// destination already, but it is not theirs until the agent has rotated.
-// Deleting it along with them would also free its UUID for re-enrolment.
-func TestOnUserDeleteReturnsPendingServerToSource(t *testing.T) {
-	c, cleanup := setupOnUserDeleteFixture(t)
-	defer cleanup()
-
-	const fromUser = uint64(100)
-	const toUser = uint64(200)
-	const pendingServer = uint64(1)
-	const ownServer = uint64(2)
-
-	seedServerForTransfer(t, pendingServer, fromUser)
-	seedServerForTransfer(t, ownServer, toUser)
-
-	require.NoError(t, DB.AutoMigrate(&model.User{}))
-	require.NoError(t, DB.Create(&model.User{
-		Common:      model.Common{ID: fromUser},
-		Username:    "alice",
-		AgentSecret: "alice-secret",
-	}).Error)
-	require.NoError(t, DB.Create(&model.User{
-		Common:      model.Common{ID: toUser},
-		Username:    "bob",
-		AgentSecret: "bob-secret",
-	}).Error)
-	UserLock.Lock()
-	UserInfoMap[fromUser] = model.UserInfo{Role: model.RoleMember, AgentSecret: "alice-secret"}
-	UserInfoMap[toUser] = model.UserInfo{Role: model.RoleMember, AgentSecret: "bob-secret"}
-	UserLock.Unlock()
-
-	tr := initiateAndRegister(t, c, pendingServer, fromUser, toUser, fromUser)
-	srv, ok := ServerShared.Get(pendingServer)
-	require.True(t, ok)
-	require.Equal(t, toUser, srv.GetUserID(), "precondition: pending transfer flipped owner to ToUserID")
-
-	require.NoError(t, OnUserDelete([]uint64{toUser}, func(format string, args ...any) error {
-		return fmt.Errorf(format, args...)
-	}))
-
-	kept, ok := ServerShared.Get(pendingServer)
-	require.True(t, ok, "deleting the destination of a pending transfer must not delete the source user's server")
-	require.Equal(t, fromUser, kept.GetUserID())
-	id, ok := ServerShared.UUIDToID(srv.UUID)
-	require.True(t, ok, "the UUID must stay registered")
-	require.Equal(t, pendingServer, id)
-	var row model.Server
-	require.NoError(t, DB.First(&row, pendingServer).Error)
-	require.Equal(t, fromUser, row.UserID)
-
-	require.False(t, c.HasPending(pendingServer))
-	var settled model.ServerTransfer
-	require.NoError(t, DB.First(&settled, tr.ID).Error)
-	require.Equal(t, model.ServerTransferStatusCancelled, settled.Status)
-
-	_, ok = ServerShared.Get(ownServer)
-	require.False(t, ok, "a server the deleted user really owns still goes with them")
-	UserLock.RLock()
-	_, ok = UserInfoMap[toUser]
-	UserLock.RUnlock()
-	require.False(t, ok)
-}
-
-// When both ends of a Pending transfer are deleted together there is no
-// surviving source to hand the server back to, so it goes with them.
-func TestOnUserDeleteDeletesPendingServerWhenSourceIsDeletedToo(t *testing.T) {
-	c, cleanup := setupOnUserDeleteFixture(t)
-	defer cleanup()
-
-	const fromUser = uint64(100)
-	const toUser = uint64(200)
-	const serverID = uint64(1)
-
-	seedServerForTransfer(t, serverID, fromUser)
-	require.NoError(t, DB.AutoMigrate(&model.User{}))
-
-	tr := initiateAndRegister(t, c, serverID, fromUser, toUser, fromUser)
-
-	require.NoError(t, OnUserDelete([]uint64{fromUser, toUser}, func(format string, args ...any) error {
-		return fmt.Errorf(format, args...)
-	}))
-
-	_, ok := ServerShared.Get(serverID)
-	require.False(t, ok, "neither owner survives, so the server must not be kept for a deleted user")
 	require.False(t, c.HasPending(serverID))
-	var settled model.ServerTransfer
-	require.NoError(t, DB.First(&settled, tr.ID).Error)
-	require.Equal(t, model.ServerTransferStatusCancelled, settled.Status)
+	assertSettled := func() {
+		t.Helper()
+		var transfer model.ServerTransfer
+		require.NoError(t, DB.First(&transfer, tr.ID).Error)
+		require.Equal(t, model.ServerTransferStatusCancelled, transfer.Status)
+		require.Equal(t, "user deleted", transfer.LastError)
+		var stored model.Server
+		require.NoError(t, DB.First(&stored, serverID).Error)
+		require.Equal(t, toUser, stored.UserID)
+		server, listed := ServerShared.Get(serverID)
+		require.True(t, listed)
+		require.Equal(t, toUser, server.GetUserID())
+	}
+	assertSettled()
+	cancelled, err := c.Cancel(tr.ID)
+	require.NoError(t, err)
+	require.Nil(t, cancelled)
+	assertSettled()
+}
+
+func seedDeletionUsers(t *testing.T, ids ...uint64) {
+	t.Helper()
+	for _, id := range ids {
+		user := model.User{Common: model.Common{ID: id}, Username: fmt.Sprintf("admin-%d", id), AgentSecret: fmt.Sprintf("agent-%d", id)}
+		require.NoError(t, DB.Create(&user).Error)
+		OnUserUpdate(&user)
+	}
+}
+
+func TestOnUserDeleteProtectsBothEndpointsUntilTransferSettles(t *testing.T) {
+	c, cleanup := setupOnUserDeleteFixture(t)
+	defer cleanup()
+	seedDeletionUsers(t, 100, 200, 300)
+	seedServerForTransfer(t, 1, 100)
+	tr := initiateAndRegister(t, c, 1, 100, 200, 100)
+	for _, ids := range [][]uint64{{100}, {200}, {100, 200}, {300, 200}} {
+		require.ErrorContains(t, OnUserDelete(ids, fmt.Errorf), "1 项待完成的转移")
+		require.True(t, c.HasPending(1))
+		var transfer model.ServerTransfer
+		require.NoError(t, DB.First(&transfer, tr.ID).Error)
+		require.Equal(t, model.ServerTransferStatusPending, transfer.Status)
+		server, ok := ServerShared.Get(1)
+		require.True(t, ok)
+		require.Equal(t, uint64(200), server.GetUserID())
+		id, ok := ServerShared.UUIDToID(server.UUID)
+		require.True(t, ok)
+		require.Equal(t, uint64(1), id)
+		var count int64
+		require.NoError(t, DB.Model(&model.User{}).Count(&count).Error)
+		require.Equal(t, int64(3), count)
+		require.Len(t, UserInfoMap, 3)
+		require.Len(t, AgentSecretToUserId, 3)
+	}
+	_, err := c.Cancel(tr.ID)
+	require.NoError(t, err)
+	require.NoError(t, OnUserDelete([]uint64{200, 300}, fmt.Errorf))
+	require.Len(t, UserInfoMap, 1)
+	require.Contains(t, UserInfoMap, uint64(100))
+	require.Equal(t, map[string]uint64{"agent-100": 100}, AgentSecretToUserId)
+	var users []uint64
+	require.NoError(t, DB.Model(&model.User{}).Pluck("id", &users).Error)
+	require.Equal(t, []uint64{100}, users)
+	var server model.Server
+	require.NoError(t, DB.First(&server, 1).Error)
+	require.Equal(t, uint64(100), server.UserID)
+	_, err = c.InitiateExclusive(1, 100, 200, 100)
+	require.ErrorContains(t, err, "target user 200 not found")
+	require.False(t, c.HasPending(1))
+}
+
+func TestOnUserDeleteRejectsEntireBatchAndPreservesHistory(t *testing.T) {
+	c, cleanup := setupOnUserDeleteFixture(t)
+	defer cleanup()
+	seedDeletionUsers(t, 100, 200, 300)
+	seedServerForTransfer(t, 1, 100)
+	seedServerForTransfer(t, 2, 300)
+	require.NoError(t, DB.Create(&model.Transfer{ServerID: 1, In: 1234}).Error)
+	require.NoError(t, DB.Create(&model.ServerGroupServer{ServerId: 1, ServerGroupId: 4}).Error)
+	require.NoError(t, DB.Create(&model.Cron{Common: model.Common{UserID: 100}, Name: "backup"}).Error)
+	require.Error(t, OnUserDelete(nil, fmt.Errorf))
+	require.Error(t, OnUserDelete([]uint64{200, 0}, fmt.Errorf))
+	require.ErrorContains(t, OnUserDelete([]uint64{200, 100, 100}, fmt.Errorf), "1 台服务器、1 个定时任务、0 项待完成的转移")
+	var saved model.Transfer
+	require.NoError(t, DB.Where("server_id = ?", 1).First(&saved).Error)
+	require.Equal(t, uint64(1234), saved.In)
+	var group model.ServerGroupServer
+	require.NoError(t, DB.Where("server_id = ?", 1).First(&group).Error)
+	require.Equal(t, uint64(4), group.ServerGroupId)
+	for _, table := range []struct {
+		model any
+		rows  int64
+	}{{&model.Server{}, 2}, {&model.User{}, 3}, {&model.Cron{}, 1}} {
+		var count int64
+		require.NoError(t, DB.Model(table.model).Count(&count).Error)
+		require.Equal(t, table.rows, count)
+	}
+	require.Len(t, UserInfoMap, 3)
+	require.Len(t, AgentSecretToUserId, 3)
+	require.NoError(t, DB.Where("user_id = ?", 100).Delete(&model.Cron{}).Error)
+	tr := initiateAndRegister(t, c, 1, 100, 300, 100)
+	verified, _, err := c.MarkVerified(1, tr.ID)
+	require.NoError(t, err)
+	require.True(t, verified)
+	require.NoError(t, OnUserDelete([]uint64{100}, fmt.Errorf))
+	server, ok := ServerShared.Get(1)
+	require.True(t, ok)
+	require.Equal(t, uint64(300), server.GetUserID())
+	require.NotContains(t, UserInfoMap, uint64(100))
+	require.NotContains(t, AgentSecretToUserId, "agent-100")
+}
+
+func TestOnUserDeleteRollsBackFailedBatch(t *testing.T) {
+	_, cleanup := setupOnUserDeleteFixture(t)
+	defer cleanup()
+	seedDeletionUsers(t, 100, 200)
+	require.NoError(t, DB.Exec("CREATE TRIGGER reject_user_delete BEFORE DELETE ON users WHEN OLD.id=200 BEGIN SELECT RAISE(ABORT, 'delete rejected'); END").Error)
+	require.ErrorContains(t, OnUserDelete([]uint64{100, 200}, fmt.Errorf), "delete rejected")
+	var users []uint64
+	require.NoError(t, DB.Model(&model.User{}).Order("id").Pluck("id", &users).Error)
+	require.Equal(t, []uint64{100, 200}, users)
+	require.Len(t, UserInfoMap, 2)
+	require.Len(t, AgentSecretToUserId, 2)
 }
 
 type fakeStateStream struct {
@@ -192,7 +205,7 @@ type fakeStateStream struct {
 // side holds as that server's agent must end with it: the open RequestTask /
 // ReportSystemState streams, and the credentials of an EARLIER transfer that
 // Register keeps alive for the Pending window.
-func TestOnUserDeleteEndsSourceSideAgentAccess(t *testing.T) {
+func TestOrphanedTransferEndsSourceSideAgentAccess(t *testing.T) {
 	c, cleanup := setupOnUserDeleteFixture(t)
 	defer cleanup()
 
@@ -243,9 +256,7 @@ func TestOnUserDeleteEndsSourceSideAgentAccess(t *testing.T) {
 	var revoked []uint64
 	ServerTransferStreamRevocationHook = func(serverID uint64) { revoked = append(revoked, serverID) }
 
-	require.NoError(t, OnUserDelete([]uint64{fromUser}, func(format string, args ...any) error {
-		return nil
-	}))
+	c.OnUsersDeleted([]uint64{fromUser})
 
 	for _, serverID := range []uint64{recoveryServer, ackedServer} {
 		srv, ok := ServerShared.Get(serverID)

@@ -1,6 +1,7 @@
 package singleton
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 // server; handling a monitor result takes the server list lock first. Deleting
 // a user took those locks while it still held the user lock, so the two sides
 // waited for each other forever and every Agent login hung with them.
-func TestOnUserDeleteDoesNotHoldUserLockWhileWaitingForTheAlertsLock(t *testing.T) {
+func TestOnUserDeleteRejectsWithoutWaitingForAlerts(t *testing.T) {
 	_, cleanup := setupOnUserDeleteFixture(t)
 	defer cleanup()
 	const user = uint64(100)
@@ -25,40 +26,43 @@ func TestOnUserDeleteDoesNotHoldUserLockWhileWaitingForTheAlertsLock(t *testing.
 	UserInfoMap[user] = model.UserInfo{Role: model.RoleMember, Username: "alice", AgentSecret: "alice-secret"}
 	UserLock.Unlock()
 
-	// An alert check is in flight.
 	AlertsLock.RLock()
-	alertCheckFinished := false
-	defer func() {
-		if !alertCheckFinished {
-			AlertsLock.RUnlock()
-		}
-	}()
+	defer AlertsLock.RUnlock()
 	done := make(chan error, 1)
-	go func() {
-		done <- OnUserDelete([]uint64{user}, func(string, ...any) error { return nil })
-	}()
-
-	// The check reaches its user lookup once the user is gone from the table.
-	awaitWhileUnregistering(t, func() bool {
-		_, known := lookupServerOwner(user)
-		return !known
-	}, "the alert check's user lookup is blocked behind the deletion: both sides wait for each other")
+	go func() { done <- OnUserDelete([]uint64{user}, fmt.Errorf) }()
 	select {
 	case err := <-done:
-		t.Fatalf("OnUserDelete returned %v while the alert check still held the alerts lock", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	_, stillListed := ServerShared.Get(serverID)
-	require.True(t, stillListed, "test setup: the server is removed only after the alert check lets go")
-
-	AlertsLock.RUnlock()
-	alertCheckFinished = true
-	select {
-	case err := <-done:
-		require.NoError(t, err)
+		require.ErrorContains(t, err, "1 台服务器")
 	case <-time.After(5 * time.Second):
-		t.Fatal("OnUserDelete did not finish after the alert check released the alerts lock")
+		t.Fatal("ownership check waited on the alert lock")
 	}
-	_, listed := ServerShared.Get(serverID)
-	require.False(t, listed, "the deleted user's server must be removed from the server list")
+	_, known := lookupServerOwner(user)
+	require.True(t, known)
+	server, listed := ServerShared.Get(serverID)
+	require.True(t, listed)
+	require.Equal(t, user, server.GetUserID())
+}
+
+func TestUserDeletionSerializesWithNewResources(t *testing.T) {
+	_, cleanup := setupOnUserDeleteFixture(t)
+	defer cleanup()
+	seedDeletionUsers(t, 100, 200)
+	writing, release := make(chan struct{}), make(chan struct{})
+	created, deleted := make(chan error, 1), make(chan error, 1)
+	go func() {
+		created <- WithResourceOwner(100, func() error {
+			close(writing)
+			<-release
+			return DB.Create(&model.Cron{Common: model.Common{UserID: 100}, Name: "scheduled"}).Error
+		})
+	}()
+	<-writing
+	go func() { deleted <- OnUserDelete([]uint64{100}, fmt.Errorf) }()
+	close(release)
+	require.NoError(t, <-created)
+	require.ErrorContains(t, <-deleted, "1 个定时任务")
+	require.NoError(t, OnUserDelete([]uint64{200}, fmt.Errorf))
+	called := false
+	require.ErrorContains(t, WithResourceOwner(200, func() error { called = true; return nil }), "not found")
+	require.False(t, called)
 }

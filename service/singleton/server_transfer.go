@@ -818,13 +818,15 @@ func (c *ServerTransferClass) InitiateExclusive(serverID, fromUserID, toUserID, 
 	}()
 
 	var created *model.ServerTransfer
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		t, err := c.Initiate(tx, serverID, fromUserID, toUserID, initiatorID)
-		if err != nil {
-			return err
-		}
-		created = t
-		return nil
+	err := WithResourceOwner(toUserID, func() error {
+		return DB.Transaction(func(tx *gorm.DB) error {
+			t, err := c.Initiate(tx, serverID, fromUserID, toUserID, initiatorID)
+			if err != nil {
+				return err
+			}
+			created = t
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -1216,7 +1218,7 @@ func (c *ServerTransferClass) revertTransition(transferID uint64, newStatus mode
 	// step below is gated on a real Pending → newStatus transition. Without
 	// this, OnUsersDeleted + a late Cancel would re-write Server.UserID
 	// back to a possibly-deleted FromUserID (regression pinned by
-	// TestOnUserDeleteCancelsPendingTransfersAwayFromDeletedUser).
+	// TestOrphanedTransferCannotRestoreDeletedOwner).
 	var transitionedByThisCall bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.First(&t, transferID).Error; err != nil {
@@ -1402,55 +1404,8 @@ func (c *ServerTransferClass) OnServersDeleted(serverIDs []uint64) {
 	}
 }
 
-// ReturnPendingToSource rolls back, exactly as Cancel does, every Pending
-// transfer INTO one of userIDs whose source user is not being deleted as
-// well. Register has already written ToUserID into Server.UserID, but until
-// the agent rotates the server is still the source user's: Cancel/Fail/
-// Timeout hand it back, and deleting the destination user must do the same.
-// Otherwise singleton.OnUserDelete, which picks the servers to delete by
-// Server.UserID, would delete the source user's server and free its UUID for
-// whoever enrols it next.
-//
-// Must run BEFORE OnUsersDeleted and without UserLock held: the rollback
-// waits for the server control lock and pushes the revert to an online agent.
-func (c *ServerTransferClass) ReturnPendingToSource(userIDs []uint64) error {
-	if len(userIDs) == 0 {
-		return nil
-	}
-
-	var pending []model.ServerTransfer
-	if err := DB.Where("status = ? AND to_user_id IN ? AND from_user_id NOT IN ?",
-		model.ServerTransferStatusPending, userIDs, userIDs).Find(&pending).Error; err != nil {
-		return err
-	}
-	for i := range pending {
-		if _, ok := ServerShared.Get(pending[i].ServerID); !ok {
-			// Nothing to hand back; OnUsersDeleted settles the row.
-			continue
-		}
-		if _, err := c.revertTransition(pending[i].ID, model.ServerTransferStatusCancelled, "destination user deleted"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// OnUsersDeleted terminates any Pending transfer whose FromUserID or
-// ToUserID is in userIDs, BEFORE the caller drops the corresponding User
-// rows. revertTransition's Cancel/Fail/Timeout paths blindly write
-// Server.UserID back to FromUserID; if a pending A→B transfer outlives the
-// deletion of A, a later timeout sweep (or any Cancel) would silently
-// resurrect the deleted user as the server's owner. The same hazard exists
-// symmetrically when B is deleted while pending: MarkVerified would promote
-// to a nonexistent ToUserID. Settle the row up-front instead, mirroring
-// OnServersDeleted's CAS + in-memory cleanup pattern.
-//
-// We deliberately do NOT touch Server.UserID here — the live owner may be
-// a third party (chained transfers) or the surviving counterparty, and the
-// caller's own delete loop (singleton.OnUserDelete) is responsible for any
-// servers still attributed to the deleted user. A server that is only on its
-// way to the deleted user is not one of those: the caller returns it to its
-// surviving source with ReturnPendingToSource first.
+// OnUsersDeleted settles orphaned transfers if an account has already
+// been removed. Normal account deletion blocks on pending transfers instead.
 func (c *ServerTransferClass) OnUsersDeleted(userIDs []uint64) {
 	if len(userIDs) == 0 {
 		return

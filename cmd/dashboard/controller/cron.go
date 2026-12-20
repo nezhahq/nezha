@@ -107,7 +107,9 @@ func createCron(c *gin.Context) (uint64, error) {
 		}
 	}
 
-	if err = singleton.DB.Create(&cr).Error; err != nil {
+	if err = singleton.WithResourceOwner(cr.UserID, func() error {
+		return singleton.DB.Create(&cr).Error
+	}); err != nil {
 		// Registration is provisional until persistence succeeds.
 		if cr.CronJobID != 0 {
 			singleton.CronShared.Remove(cr.CronJobID)

@@ -679,6 +679,11 @@ msgstr "低可用"
 msgid "Down"
 msgstr "故障"
 
+#: service/singleton/user.go
+#, go-format
+msgid "Cannot delete users with %d servers, %d scheduled tasks and %d pending transfers. Transfer servers, resolve pending transfers and remove tasks first."
+msgstr "无法删除所选用户。相关资源包括 %d 台服务器、%d 个定时任务、%d 项待完成的转移。请先完成或取消转移，转出服务器并移除定时任务。"
+
 #: service/singleton/user.go:132
 msgid "user id not specified"
 msgstr "用户 ID 未指定"

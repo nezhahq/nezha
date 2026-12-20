@@ -89,121 +89,61 @@ func OnUserUpdate(u *model.User) {
 	AgentSecretToUserId[u.AgentSecret] = u.ID
 }
 
-func OnUserDelete(id []uint64, errorFunc func(string, ...any) error) error {
-	// Runs after UserLock is released: unregistering scheduled tasks takes time
-	// per task, and every Agent request and alert check waits for UserLock.
-	// Until then a task that fires covers nothing, because its owner is gone.
-	var deletedCrons []uint64
-	defer func() {
-		if len(deletedCrons) > 0 {
-			CronShared.Delete(deletedCrons)
-		}
-	}()
+// WithResourceOwner serializes the ownership write with the deletion check.
+// Only perform the database write here. Publishing to server or scheduler
+// caches may acquire locks in the opposite order to UserLock.
+func WithResourceOwner(uid uint64, write func() error) error {
+	UserLock.RLock()
+	defer UserLock.RUnlock()
+	if _, ok := UserInfoMap[uid]; !ok {
+		return fmt.Errorf("target user %d not found", uid)
+	}
+	return write()
+}
 
-	// 被删用户名下服务器的内存清理同样要等 UserLock 释放之后再做（defer 后进先出，
-	// 这一段在下面的 UserLock.Unlock 之后执行）。这些清理要拿告警锁和服务器列表锁，
-	// 而告警检查、监控结果处理是先拿那些锁再读 UserLock：在 UserLock 里面去拿，
-	// 两边就会互相等待，UserLock 永不释放，所有 agent 认证跟着卡死，只能重启面板。
-	var deletedServers []uint64
-	defer func() {
-		if len(deletedServers) == 0 {
-			return
-		}
-		AlertsLock.Lock()
-		for _, sid := range deletedServers {
-			for _, alert := range Alerts {
-				if AlertsCycleTransferStatsStore[alert.ID] != nil {
-					delete(AlertsCycleTransferStatsStore[alert.ID].ServerName, sid)
-					delete(AlertsCycleTransferStatsStore[alert.ID].Transfer, sid)
-					delete(AlertsCycleTransferStatsStore[alert.ID].NextUpdate, sid)
-				}
-			}
-		}
-		AlertsLock.Unlock()
-		// Cancel pending transfers before ServerShared drops the
-		// in-memory entry: same ordering rationale as batchDeleteServer.
-		if ServerTransferShared != nil {
-			ServerTransferShared.OnServersDeleted(deletedServers)
-		}
-		ServerShared.Delete(deletedServers)
-		DeleteServerSnapshots(deletedServers)
-	}()
-
-	if len(id) < 1 {
+func OnUserDelete(ids []uint64, errorFunc func(string, ...any) error) error {
+	if len(ids) == 0 {
 		return Localizer.ErrorT("user id not specified")
 	}
-
-	// A server on its way to a deleted user (Pending transfer) is already
-	// attributed to them but still belongs to its source user. Hand it back
-	// before the loop below picks the servers to delete by UserID. This runs
-	// before UserLock is taken: the rollback waits for the server control
-	// lock and pushes the revert to an online agent.
-	if ServerTransferShared != nil {
-		if err := ServerTransferShared.ReturnPendingToSource(id); err != nil {
-			return errorFunc("%v", err)
+	for _, id := range ids {
+		if id == 0 {
+			return Localizer.ErrorT("cannot delete reserved user")
 		}
 	}
 
 	UserLock.Lock()
 	defer UserLock.Unlock()
 
-	if ServerTransferShared != nil {
-		ServerTransferShared.OnUsersDeleted(id)
-	}
-
-	var (
-		cron, server   bool
-		crons, servers []uint64
-	)
-
-	slist := ServerShared.GetSortedList()
-	clist := CronShared.GetSortedList()
-	for _, uid := range id {
-		err := DB.Transaction(func(tx *gorm.DB) error {
-			crons = model.FindByUserID(clist, uid)
-			cron = len(crons) > 0
-			if cron {
-				if err := tx.Unscoped().Delete(&model.Cron{}, "id in (?)", crons).Error; err != nil {
-					return err
-				}
-			}
-
-			servers = model.FindByUserID(slist, uid)
-			server = len(servers) > 0
-			if server {
-				if err := tx.Unscoped().Delete(&model.Server{}, "id in (?)", servers).Error; err != nil {
-					return err
-				}
-				if err := tx.Unscoped().Delete(&model.ServerGroupServer{}, "server_id in (?)", servers).Error; err != nil {
-					return err
-				}
-			}
-
-			if err := tx.Unscoped().Delete(&model.Transfer{}, "server_id in (?)", servers).Error; err != nil {
-				return err
-			}
-
-			if err := tx.Where("id = ?", uid).Delete(&model.User{}).Error; err != nil {
-				return err
-			}
+	// A pending transfer has already changed Server.UserID. Both endpoints
+	// must survive until the agent verifies the move or it rolls back.
+	var servers, tasks, pending int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Server{}).Where("user_id IN ?", ids).Count(&servers).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Cron{}).Where("user_id IN ?", ids).Count(&tasks).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.ServerTransfer{}).Where("status = ? AND (from_user_id IN ? OR to_user_id IN ?)",
+			model.ServerTransferStatusPending, ids, ids).Count(&pending).Error; err != nil {
+			return err
+		}
+		if servers != 0 || tasks != 0 || pending != 0 {
 			return nil
-		})
-
-		if err != nil {
-			return errorFunc("%v", err)
 		}
-
-		if cron {
-			deletedCrons = append(deletedCrons, crons...)
+		return tx.Where("id IN ?", ids).Delete(&model.User{}).Error
+	})
+	if err != nil {
+		return errorFunc("%v", err)
+	}
+	if servers != 0 || tasks != 0 || pending != 0 {
+		return Localizer.ErrorT("Cannot delete users with %d servers, %d scheduled tasks and %d pending transfers. Transfer servers, resolve pending transfers and remove tasks first.", servers, tasks, pending)
+	}
+	for _, uid := range ids {
+		if info, ok := UserInfoMap[uid]; ok {
+			delete(AgentSecretToUserId, info.AgentSecret)
+			delete(UserInfoMap, uid)
 		}
-
-		if server {
-			deletedServers = append(deletedServers, servers...)
-		}
-
-		secret := UserInfoMap[uid].AgentSecret
-		delete(AgentSecretToUserId, secret)
-		delete(UserInfoMap, uid)
 	}
 	return nil
 }

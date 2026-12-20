@@ -683,6 +683,11 @@ msgstr "Niedere Verfügbarkeit"
 msgid "Down"
 msgstr "Unten"
 
+#: service/singleton/user.go
+#, go-format
+msgid "Cannot delete users with %d servers, %d scheduled tasks and %d pending transfers. Transfer servers, resolve pending transfers and remove tasks first."
+msgstr ""
+
 #: service/singleton/user.go:132
 msgid "user id not specified"
 msgstr "benutzer-id nicht angegeben"

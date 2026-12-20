@@ -1,6 +1,7 @@
 package singleton
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -109,7 +110,7 @@ func TestServiceSentinelDeleteDoesNotHoldLocksWhileUnregistering(t *testing.T) {
 	require.False(t, c.Entry(service.CronJobID).Valid(), "the deleted service must still be unregistered")
 }
 
-func TestOnUserDeleteDoesNotHoldUserLockWhileUnregistering(t *testing.T) {
+func TestOnUserDeletePreservesTasksWhileSchedulerIsBusy(t *testing.T) {
 	_, cleanup := setupOnUserDeleteFixture(t)
 	defer cleanup()
 
@@ -138,20 +139,18 @@ func TestOnUserDeleteDoesNotHoldUserLockWhileUnregistering(t *testing.T) {
 
 	release := blockCronScheduler(t, c)
 	done := make(chan error, 1)
-	go func() {
-		done <- OnUserDelete([]uint64{user}, func(format string, args ...any) error {
-			return nil
-		})
-	}()
-
-	awaitWhileUnregistering(t, func() bool {
-		_, ok := lookupServerOwner(user)
-		return !ok
-	}, "user lookup blocked behind the scheduler")
-	release()
-	require.NoError(t, <-done)
-
-	_, ok := c.Get(cr.ID)
-	require.False(t, ok, "the deleted user's task must still be removed from the list")
-	require.False(t, c.Entry(job).Valid(), "the deleted user's task must still be unregistered")
+	go func() { done <- OnUserDelete([]uint64{user}, fmt.Errorf) }()
+	select {
+	case err := <-done:
+		release()
+		require.ErrorContains(t, err, "1 个定时任务")
+	case <-time.After(5 * time.Second):
+		release()
+		t.Fatal("blocked on the scheduler while checking ownership")
+	}
+	_, ok := lookupServerOwner(user)
+	require.True(t, ok)
+	_, ok = c.Get(cr.ID)
+	require.True(t, ok)
+	require.True(t, c.Entry(job).Valid())
 }

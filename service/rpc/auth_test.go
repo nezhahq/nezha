@@ -387,6 +387,9 @@ func TestAuthorizeAgentForUUIDRejectsToUserAfterMarkVerifiedLosesCAS(t *testing.
 // between its two writes.
 func TestAuthorizeAgentForUUIDNeverAdmitsToUserWhileTransfersStartAndRollBack(t *testing.T) {
 	defer setupAuthAgentFixture(t)()
+	originalUsers := singleton.UserInfoMap
+	singleton.UserInfoMap = map[uint64]model.UserInfo{100: {Role: model.RoleMember}, 200: {Role: model.RoleMember}}
+	defer func() { singleton.UserInfoMap = originalUsers }()
 	// One connection: ":memory:" is a separate database per connection.
 	if sqlDB, err := singleton.DB.DB(); err == nil {
 		sqlDB.SetMaxOpenConns(1)

@@ -164,7 +164,9 @@ func (a *authHandler) check(ctx context.Context) (uint64, error) {
 		s := model.Server{UUID: clientUUID, Name: petname.Generate(2, "-"), Common: model.Common{
 			UserID: userId,
 		}}
-		if err := singleton.DB.Create(&s).Error; err != nil {
+		if err := singleton.WithResourceOwner(userId, func() error {
+			return singleton.DB.Create(&s).Error
+		}); err != nil {
 			return 0, status.Error(codes.Unauthenticated, err.Error())
 		}
 

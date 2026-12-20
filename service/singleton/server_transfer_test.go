@@ -541,6 +541,7 @@ func TestServerTransferSubscribeEnforcesGlobalLimit(t *testing.T) {
 func TestServerTransferInitiateExclusiveSerializesConcurrentCallers(t *testing.T) {
 	c, cleanup := setupTransferFixture(t)
 	defer cleanup()
+	UserInfoMap[200] = model.UserInfo{}
 	seedServerForTransfer(t, 1, 100)
 
 	const callers = 32
@@ -594,6 +595,8 @@ func TestServerTransferInitiateExclusiveSerializesConcurrentCallers(t *testing.T
 func TestServerTransferInitiateExclusiveReleasesClaimOnFailure(t *testing.T) {
 	c, cleanup := setupTransferFixture(t)
 	defer cleanup()
+	UserInfoMap[200] = model.UserInfo{}
+	UserInfoMap[300] = model.UserInfo{}
 	// No server seeded — Initiate's UPDATE will affect zero rows but the
 	// INSERT still succeeds in SQLite. Force a failure by closing the DB
 	// briefly via a sub-test that uses an invalid server id; instead, do

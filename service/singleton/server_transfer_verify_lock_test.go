@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nezhahq/nezha/model"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -126,6 +127,7 @@ func TestServerTransferMarkVerifiedDoesNotLockIndexWhileWritingDB(t *testing.T) 
 func TestServerTransferInitiateRefusedWhileMarkVerifiedIsSettling(t *testing.T) {
 	c, cleanup := setupTransferFixture(t)
 	defer cleanup()
+	UserInfoMap[300] = model.UserInfo{}
 	seedServerForTransfer(t, 1, 100)
 	tr := initiateAndRegister(t, c, 1, 100, 200, 1)
 
