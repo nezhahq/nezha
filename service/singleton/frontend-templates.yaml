@@ -8,10 +8,10 @@
   is_official: true
 - path: "user-dist"
   name: "Official"
-  repository: "https://github.com/naiba-forks/nezha-dash-v2"
+  repository: "https://github.com/hamster1963/nezha-dash-v2"
   author: "hamster1963"
-  version: "v2.7.2"
-  sha256: "b20217c830f3e3da85fd479422aef238bf67090d8b3b99e095d5f958b0431f07"
+  version: "v2.7.1"
+  sha256: "e9672b3efceda0edcddb6354e38e5bf90f047a7e3a46cecb15ce0f5522cede67"
   is_official: true
 - path: "nezha-pixel-dist"
   name: "Nezha-Pixel"
