@@ -15,11 +15,11 @@ func TestAlertDurationRejectsUnboundedHistory(t *testing.T) {
 	require.Equal(t, 86400, duration)
 }
 
-func TestCalendarCycleBoundsPreserveSequentialMonthNormalization(t *testing.T) {
+func TestDayWeekAndYearBoundsPreserveSequentialNormalization(t *testing.T) {
 	starts := []time.Time{time.Date(2000, 1, 31, 0, 0, 0, 0, time.UTC), time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC), time.Date(2020, 3, 1, 0, 0, 0, 0, time.UTC)}
 	now := time.Date(2025, 9, 13, 12, 0, 0, 0, time.UTC)
 	for _, start := range starts {
-		for _, unit := range []string{"day", "week", "month", "year"} {
+		for _, unit := range []string{"day", "week", "year"} {
 			rule := Rule{Type: "transfer_in_cycle", CycleStart: &start, CycleInterval: 1, CycleUnit: unit}
 			step := func(at time.Time) time.Time {
 				switch unit {
@@ -27,8 +27,6 @@ func TestCalendarCycleBoundsPreserveSequentialMonthNormalization(t *testing.T) {
 					return at.AddDate(0, 0, 1)
 				case "week":
 					return at.AddDate(0, 0, 7)
-				case "month":
-					return at.AddDate(0, 1, 0)
 				default:
 					return at.AddDate(1, 0, 0)
 				}

@@ -343,38 +343,43 @@ func (u *Rule) transferDurationBounds(now time.Time) (time.Time, time.Time) {
 	start := *u.CycleStart
 	var end time.Time
 	switch strings.ToLower(u.CycleUnit) {
-	case "year", "month":
+	case "month":
+		// Calculate each boundary from the original billing day. A short
+		// month clamps only that boundary, never the rest of the schedule.
 		interval := int64(u.CycleInterval)
-		years := strings.EqualFold(u.CycleUnit, "year")
-		advance := func(at time.Time, count int64) time.Time {
-			if years {
-				return at.AddDate(int(count*interval), 0, 0)
+		localNow := now.In(start.Location())
+		elapsed := 12*int64(localNow.Year()-start.Year()) + int64(localNow.Month()-start.Month())
+		boundary := func(cycle int64) time.Time {
+			if cycle == 0 {
+				return start
 			}
-			return at.AddDate(0, int(count*interval), 0)
+			// Day zero of the next month is the last day of this month.
+			last := time.Date(start.Year(), start.Month()+time.Month(cycle*interval)+1, 0, 0, 0, 0, 0, time.UTC)
+			return time.Date(last.Year(), last.Month(), min(start.Day(), last.Day()), start.Hour(), start.Minute(), start.Second(), start.Nanosecond(), start.Location())
 		}
-		// Preserve sequential AddDate normalization (Jan 31 -> Mar 3), then
-		// jump directly. A full Gregorian month orbit is at most 4800 steps.
-		for phase := 0; start.Day() > 28 && phase < 4800; phase++ {
-			end = advance(start, 1)
+		cycle := max(int64(0), elapsed/interval)
+		if cycle > 0 && boundary(cycle).After(now) {
+			cycle--
+		}
+		return boundary(cycle), boundary(cycle + 1)
+	case "year":
+		interval := int64(u.CycleInterval)
+		// Retain sequential AddDate normalization for annual leap days.
+		for phase := 0; start.Month() == time.February && start.Day() == 29 && phase < 400; phase++ {
+			end = start.AddDate(int(interval), 0, 0)
 			if now.Before(end) {
 				return start, end
 			}
 			start = end
 		}
-		localNow := now.In(start.Location())
-		elapsed := int64(localNow.Year() - start.Year())
-		if !years {
-			elapsed = elapsed*12 + int64(localNow.Month()-start.Month())
-		}
+		elapsed := int64(now.In(start.Location()).Year() - start.Year())
 		cycles := max(int64(0), elapsed/interval)
-		candidate := advance(start, cycles)
-		// Never move a configured cycle start backwards for an earlier observation.
+		candidate := start.AddDate(int(cycles*interval), 0, 0)
 		if cycles > 0 && candidate.After(now) {
-			cycles--
-			candidate = advance(start, cycles)
+			candidate = start.AddDate(int((cycles-1)*interval), 0, 0)
 		}
 		start = candidate
-		end = advance(start, 1)
+		end = start.AddDate(int(interval), 0, 0)
 	case "week", "day":
 		interval := int64(u.CycleInterval)
 		if strings.EqualFold(u.CycleUnit, "week") {
