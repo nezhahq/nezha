@@ -2,16 +2,16 @@
   name: "OfficialAdmin"
   repository: "https://github.com/nezhahq/admin-frontend"
   author: "nezhahq"
-  version: "v2.12.0"
-  sha256: "79da8dd93d5a9e533e25461746be1a743721ee636c8af57d807f6b67a991711a"
+  version: "v2.12.1"
+  sha256: "37a4b3ef389d0b940fc2f9bfaaba6b0195e89f0ddd2bb217e5d27785f2bec4ac"
   is_admin: true
   is_official: true
 - path: "user-dist"
   name: "Official"
-  repository: "https://github.com/hamster1963/nezha-dash-v2"
+  repository: "https://github.com/naiba-forks/nezha-dash-v2"
   author: "hamster1963"
-  version: "v2.7.0"
-  sha256: "d68adf64e5e31c4f2b076107c1308c11d3a8511562ba7b57534f3126ee029426"
+  version: "v2.7.2"
+  sha256: "b20217c830f3e3da85fd479422aef238bf67090d8b3b99e095d5f958b0431f07"
   is_official: true
 - path: "nezha-pixel-dist"
   name: "Nezha-Pixel"
