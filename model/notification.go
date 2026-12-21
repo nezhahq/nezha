@@ -28,7 +28,14 @@ const (
 	NotificationRequestMethodPOST
 )
 
+type TaskNotification struct {
+	Name    string
+	Result  string
+	Success bool
+}
+
 type NotificationServerBundle struct {
+	Task         *TaskNotification
 	Notification *Notification
 	Server       *Server
 	Loc          *time.Location
@@ -227,7 +234,14 @@ func (ns *NotificationServerBundle) replaceParamsInString(str string, message st
 		mod = func(s string) string { return s }
 	}
 
+	var name, result, success string
+	if ns.Task != nil {
+		name, result, success = ns.Task.Name, ns.Task.Result, fmt.Sprint(ns.Task.Success)
+	}
 	replacements := []string{
+		"#TASK.NAME#", mod(name),
+		"#TASK.RESULT#", mod(result),
+		"#TASK.SUCCESS#", mod(success),
 		"#NEZHA#", mod(message),
 		"#DATETIME#", mod(time.Now().In(ns.Loc).String()),
 	}

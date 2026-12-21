@@ -525,6 +525,9 @@ func enforcePATServiceDispatchScope(c *gin.Context, svc *model.Service) error {
 	if svc == nil {
 		return nil
 	}
+	if len(svc.ServerGroupIDs) > 0 && patHasServerWhitelist(c) {
+		return singleton.Localizer.ErrorT("permission denied")
+	}
 	return assertPATCoverFanoutWithinWhitelist(c, svc.GetUserID(), serviceCoverMode(svc.Cover), skipServersToDenyList(svc.SkipServers))
 }
 

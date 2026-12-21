@@ -29,7 +29,18 @@ type NResult struct {
 	N uint64
 }
 
+// CycleAdjustment is a signed, per-server correction in bytes. The dashboard
+// stamps the billing period when the operator submits a new adjustment.
+type CycleAdjustment struct {
+	Bytes       int64     `json:"bytes"`
+	PeriodStart time.Time `json:"period_start,omitzero"`
+}
+
+// Keep the byte count exactly representable in both the API client and evaluator.
+const MaxCycleAdjustmentBytes = 1<<53 - 1
+
 type Rule struct {
+	CycleAdjustments map[uint64]CycleAdjustment `json:"cycle_adjustments,omitempty" validate:"optional"`
 	// 指标类型，cpu、gpu/gpu_max、memory、swap、disk、net_in_speed、net_out_speed
 	// net_all_speed、transfer_in、transfer_out、transfer_all、offline
 	// transfer_in_cycle、transfer_out_cycle、transfer_all_cycle
@@ -278,6 +289,9 @@ func (u *Rule) EvaluateRuntime(cycleTransferStats *CycleTransferStats, server *S
 
 	// 循环区间流量检测 · 更新下次需要检测时间
 	if u.IsTransferDurationRule() {
+		if adjustment, ok := u.CycleAdjustments[server.ID]; ok && adjustment.PeriodStart.Equal(cycleStart) {
+			src = max(0, src+float64(adjustment.Bytes))
+		}
 		seconds := float64(180)
 		if u.Max > 0 {
 			seconds = max(1800*((u.Max-src)/u.Max), 180)
@@ -303,7 +317,11 @@ func (u *Rule) EvaluateRuntime(cycleTransferStats *CycleTransferStats, server *S
 		if cycleTransferStats.ServerName[server.ID] != server.Name {
 			cycleTransferStats.ServerName[server.ID] = server.Name
 		}
-		cycleTransferStats.Transfer[server.ID] = uint64(src)
+		if src >= math.MaxUint64 {
+			cycleTransferStats.Transfer[server.ID] = math.MaxUint64
+		} else {
+			cycleTransferStats.Transfer[server.ID] = uint64(src)
+		}
 		cycleTransferStats.NextUpdate[server.ID] = u.NextTransferAt[server.ID]
 		// 自动更新周期流量展示起止时间
 		cycleTransferStats.From = cycleStart

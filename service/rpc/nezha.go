@@ -239,18 +239,16 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 				copier.Copy(&curServer, server)
 				// 通知必须异步发：webhook 最长会等 10 分钟，同步发送会把这台 agent 的
 				// 接收循环卡住，期间它的探测结果和 MCP 调用结果都收不进来。
-				if cr.PushSuccessful && result.GetSuccessful() {
-					message := fmt.Sprintf("[%s] %s, %s\n%s", singleton.Localizer.T("Scheduled Task Executed Successfully"),
-						cr.Name, server.Name, result.GetData())
+				if cr.PushSuccessful || !result.GetSuccessful() {
+					task := model.TaskNotification{Name: cr.Name, Result: result.GetData(), Success: result.GetSuccessful()}
+					groupID := cr.NotificationGroupID
+					status := singleton.Localizer.T("Scheduled Task Executed Failed")
+					if task.Success {
+						status = singleton.Localizer.T("Scheduled Task Executed Successfully")
+					}
+					message := fmt.Sprintf("[%s] %s, %s\n%s", status, task.Name, curServer.Name, task.Result)
 					dispatchTaskNotification(pendingTaskNotifications, func() {
-						singleton.NotificationShared.SendNotification(cr.NotificationGroupID, message, "", &curServer)
-					})
-				}
-				if !result.GetSuccessful() {
-					message := fmt.Sprintf("[%s] %s, %s\n%s", singleton.Localizer.T("Scheduled Task Executed Failed"),
-						cr.Name, server.Name, result.GetData())
-					dispatchTaskNotification(pendingTaskNotifications, func() {
-						singleton.NotificationShared.SendNotification(cr.NotificationGroupID, message, "", &curServer)
+						singleton.NotificationShared.SendTaskNotification(groupID, message, &curServer, task)
 					})
 				}
 				singleton.DB.Model(cr).Updates(model.Cron{

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,6 +44,42 @@ var (
 // keep them apart. Go aborts the whole process on a concurrent map read and
 // write. Always taken after AlertsLock.
 var cycleTransferStatsMu sync.Mutex
+
+// CopyAlertRules omits expired adjustments without changing persisted rules.
+// The evaluator can initialize its caches while holding AlertsLock for reading.
+func CopyAlertRules() []*model.AlertRule {
+	AlertsLock.RLock()
+	defer AlertsLock.RUnlock()
+	cycleTransferStatsMu.Lock()
+	defer cycleTransferStatsMu.Unlock()
+
+	alerts := make([]*model.AlertRule, 0, len(Alerts))
+	for _, stored := range Alerts {
+		if stored == nil {
+			continue
+		}
+		alert := *stored
+		alert.Rules = slices.Clone(stored.Rules)
+		for i, rule := range alert.Rules {
+			if rule == nil {
+				continue
+			}
+			view := *rule
+			view.NextTransferAt = nil
+			view.LastCycleStatus = nil
+			if len(rule.CycleAdjustments) > 0 {
+				start := rule.GetTransferDurationStart()
+				view.CycleAdjustments = maps.Clone(rule.CycleAdjustments)
+				maps.DeleteFunc(view.CycleAdjustments, func(_ uint64, adjustment model.CycleAdjustment) bool {
+					return !adjustment.PeriodStart.Equal(start)
+				})
+			}
+			alert.Rules[i] = &view
+		}
+		alerts = append(alerts, &alert)
+	}
+	return alerts
+}
 
 // CopyCycleTransferStats returns a copy of the cycle transfer statistics that
 // shares no map with the store and is safe to read and filter without a lock.

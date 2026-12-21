@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -421,14 +422,8 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 	}
 
 	for _, service := range services {
-		if service.Cover == model.ServiceCoverAll {
-			if service.SkipServers[serverID] {
-				continue
-			}
-		} else {
-			if !service.SkipServers[serverID] {
-				continue
-			}
+		if !singleton.ServiceCoversServer(service, serverID) {
+			continue
 		}
 
 		historyResult, ok := historyResults[service.ID]
@@ -511,14 +506,8 @@ func queryServerServicesFromDB(ctx context.Context, serverID uint64, serverName 
 
 	var result []*model.ServiceInfos
 	for _, service := range services {
-		if service.Cover == model.ServiceCoverAll {
-			if service.SkipServers[serverID] {
-				continue
-			}
-		} else {
-			if !service.SkipServers[serverID] {
-				continue
-			}
+		if !singleton.ServiceCoversServer(service, serverID) {
+			continue
 		}
 
 		records, ok := grouped[service.ID]
@@ -573,7 +562,7 @@ func listServerWithServices(c *gin.Context) ([]uint64, error) {
 			}
 		} else {
 			// 只包含指定的服务器
-			for serverID, enabled := range service.SkipServers {
+			for serverID, enabled := range singleton.ServiceSelectedServers(service) {
 				if enabled {
 					serverIDSet[serverID] = true
 				}
@@ -594,6 +583,10 @@ func listServerWithServices(c *gin.Context) ([]uint64, error) {
 
 	return ret, nil
 }
+
+// Keep group validation, persistence and publication together. A group deletion
+// must not race a service edit that has already validated the old selection.
+var serviceWriteMu sync.Mutex
 
 // Create service
 // @Summary Create service
@@ -633,6 +626,7 @@ func createService(c *gin.Context) (uint64, error) {
 	m.Target = strings.TrimSpace(mf.Target)
 	m.Type = mf.Type
 	m.SkipServers = mf.SkipServers
+	m.ServerGroupIDs = mf.ServerGroupIDs
 	m.Cover = mf.Cover
 	m.DisplayIndex = mf.DisplayIndex
 	m.Notify = mf.Notify
@@ -652,6 +646,8 @@ func createService(c *gin.Context) (uint64, error) {
 		return 0, err
 	}
 	normalizeServiceReferences(&m)
+	serviceWriteMu.Lock()
+	defer serviceWriteMu.Unlock()
 	if err := validateServers(c, &m); err != nil {
 		return 0, err
 	}
@@ -704,6 +700,8 @@ func updateService(c *gin.Context) (any, error) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 
+	serviceWriteMu.Lock()
+	defer serviceWriteMu.Unlock()
 	var m model.Service
 	if err := singleton.DB.First(&m, id).Error; err != nil {
 		return nil, missingResourceError(c, singleton.Localizer.ErrorT("service id %d does not exist", id))
@@ -719,6 +717,10 @@ func updateService(c *gin.Context) (any, error) {
 	m.Target = strings.TrimSpace(mf.Target)
 	m.Type = mf.Type
 	m.SkipServers = mf.SkipServers
+	// Older clients omit group IDs. An explicit empty array clears the selection.
+	if mf.ServerGroupIDs != nil || mf.Cover != model.ServiceCoverIgnoreAll {
+		m.ServerGroupIDs = mf.ServerGroupIDs
+	}
 	m.Cover = mf.Cover
 	m.DisplayIndex = mf.DisplayIndex
 	m.Notify = mf.Notify
@@ -771,6 +773,8 @@ func batchDeleteService(c *gin.Context) (any, error) {
 		return nil, err
 	}
 
+	serviceWriteMu.Lock()
+	defer serviceWriteMu.Unlock()
 	if !singleton.ServiceSentinelShared.CheckPermission(c, slices.Values(ids)) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
@@ -806,6 +810,25 @@ func batchDeleteService(c *gin.Context) (any, error) {
 }
 
 func validateServers(c *gin.Context, ss *model.Service) error {
+	if len(ss.ServerGroupIDs) > 0 {
+		if ss.Cover != model.ServiceCoverIgnoreAll || patHasServerWhitelist(c) {
+			return singleton.Localizer.ErrorT("permission denied")
+		}
+		slices.Sort(ss.ServerGroupIDs)
+		ss.ServerGroupIDs = slices.Compact(ss.ServerGroupIDs)
+		// Restrict references to groups controlled by the service owner. A member
+		// must never be able to expand an administrator's service by editing a group.
+		if len(ss.ServerGroupIDs) > 256 || ss.ServerGroupIDs[0] == 0 {
+			return singleton.Localizer.ErrorT("have invalid server id")
+		}
+		var count int64
+		if err := singleton.DB.Model(&model.ServerGroup{}).Where("user_id = ? AND id IN ?", ss.GetUserID(), ss.ServerGroupIDs).Count(&count).Error; err != nil {
+			return newGormError("%v", err)
+		}
+		if count != int64(len(ss.ServerGroupIDs)) {
+			return singleton.Localizer.ErrorT("permission denied")
+		}
+	}
 	if err := checkServiceSkipServerPermission(c, ss.Cover, ss.SkipServers, ss.GetUserID()); err != nil {
 		return err
 	}

@@ -76,13 +76,7 @@ func listServerGroup(c *gin.Context) ([]*model.ServerGroupResponseItem, error) {
 // must not keep the server in its former owner's group. Same rule as
 // cronCanSendToServer.
 func serverGroupMembershipInForce(row *model.ServerGroupServer, server *model.Server) bool {
-	if server == nil {
-		return false
-	}
-	if row.UserID == server.GetUserID() {
-		return true
-	}
-	return model.OwnerIsAdminLookup != nil && model.OwnerIsAdminLookup(row.UserID)
+	return row.InForce(server)
 }
 
 // New server group
@@ -139,6 +133,7 @@ func createServerGroup(c *gin.Context) (uint64, error) {
 		return 0, newGormError("%v", err)
 	}
 
+	singleton.InvalidateServiceGroups()
 	return sg.ID, nil
 }
 
@@ -177,6 +172,9 @@ func updateServerGroup(c *gin.Context) (any, error) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 
+	// Save can recreate a group deleted between First and Save.
+	serviceWriteMu.Lock()
+	defer serviceWriteMu.Unlock()
 	var sgDB model.ServerGroup
 	if err := singleton.DB.First(&sgDB, id).Error; err != nil {
 		return nil, missingResourceError(c, singleton.Localizer.ErrorT("group id %d does not exist", id))
@@ -219,6 +217,7 @@ func updateServerGroup(c *gin.Context) (any, error) {
 		return nil, newGormError("%v", err)
 	}
 
+	singleton.InvalidateServiceGroups()
 	return nil, nil
 }
 
@@ -239,6 +238,8 @@ func batchDeleteServerGroup(c *gin.Context) (any, error) {
 		return nil, err
 	}
 
+	serviceWriteMu.Lock()
+	defer serviceWriteMu.Unlock()
 	var sg []model.ServerGroup
 	if err := singleton.DB.Where("id in (?)", sgs).Find(&sg).Error; err != nil {
 		return nil, err
@@ -255,6 +256,7 @@ func batchDeleteServerGroup(c *gin.Context) (any, error) {
 	}
 
 	// Only the caller's rows: see deletableRowIDs.
+	var serviceGroups map[uint64][]uint64
 	err := singleton.DB.Transaction(func(tx *gorm.DB) error {
 		deleted, err := deletableRowIDs(tx, c, &model.ServerGroup{}, sgs)
 		if err != nil || len(deleted) == 0 {
@@ -266,14 +268,49 @@ func batchDeleteServerGroup(c *gin.Context) (any, error) {
 		if err := tx.Unscoped().Delete(&model.ServerGroupServer{}, "server_group_id in (?)", deleted).Error; err != nil {
 			return err
 		}
-		return nil
+		serviceGroups, err = removeDeletedServiceGroups(tx, c, deleted)
+		return err
 	})
 
 	if err != nil {
 		return nil, newGormError("%v", err)
 	}
 
+	singleton.InvalidateServiceGroups()
+	if len(serviceGroups) != 0 {
+		singleton.ServiceSentinelShared.UpdateServerGroups(serviceGroups)
+	}
 	return nil, nil
+}
+
+// Only rewrite the group selection. In particular, losing the last group
+// must leave a service with no targets unless it has explicit servers.
+func removeDeletedServiceGroups(tx *gorm.DB, c *gin.Context, deleted []uint64) (map[uint64][]uint64, error) {
+	query := tx.Session(&gorm.Session{SkipHooks: true}).Select("id", "server_group_ids").
+		Where("server_group_ids IS NOT NULL AND server_group_ids <> '[]'")
+	if !callerIsAdmin(c) {
+		query = query.Where("user_id = ?", getUid(c))
+	}
+	var services []model.Service
+	if err := query.Find(&services).Error; err != nil {
+		return nil, err
+	}
+	removed := make(map[uint64]bool, len(deleted))
+	for _, id := range deleted {
+		removed[id] = true
+	}
+	changed := make(map[uint64][]uint64)
+	for _, service := range services {
+		remaining := slices.DeleteFunc(service.ServerGroupIDs, func(id uint64) bool { return removed[id] })
+		if len(remaining) == len(service.ServerGroupIDs) {
+			continue
+		}
+		if err := tx.Model(&service).Select("ServerGroupIDs").UpdateColumns(model.Service{ServerGroupIDs: remaining}).Error; err != nil {
+			return nil, err
+		}
+		changed[service.ID] = remaining
+	}
+	return changed, nil
 }
 
 // serversUsableByCaller reports whether every ID in ids is a server the

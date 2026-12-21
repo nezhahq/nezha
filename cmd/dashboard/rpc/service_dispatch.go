@@ -33,7 +33,7 @@ func DispatchTask(serviceSentinelDispatchBus <-chan *model.Service) {
 
 		switch task.Cover {
 		case model.ServiceCoverIgnoreAll:
-			for id, enabled := range task.SkipServers {
+			for id, enabled := range singleton.ServiceSelectedServers(task) {
 				if !enabled {
 					continue
 				}
