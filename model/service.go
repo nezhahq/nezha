@@ -251,15 +251,16 @@ const (
 
 type Service struct {
 	Common
-	Name                string `json:"name"`
-	Type                uint8  `json:"type"`
-	Target              string `json:"target"`
-	SkipServersRaw      string `json:"-"`
-	Duration            uint64 `json:"duration"`
-	DisplayIndex        int    `json:"display_index"` // 展示排序，越大越靠前
-	Notify              bool   `json:"notify,omitempty"`
-	NotificationGroupID uint64 `json:"notification_group_id"` // 当前服务监控所属的通知组 ID
-	Cover               uint8  `json:"cover"`
+	Name                string   `json:"name"`
+	Type                uint8    `json:"type"`
+	Target              string   `json:"target"`
+	ServerGroupIDs      []uint64 `gorm:"serializer:json" json:"server_group_ids,omitempty"`
+	SkipServersRaw      string   `json:"-"`
+	Duration            uint64   `json:"duration"`
+	DisplayIndex        int      `json:"display_index"` // 展示排序，越大越靠前
+	Notify              bool     `json:"notify,omitempty"`
+	NotificationGroupID uint64   `json:"notification_group_id"` // 当前服务监控所属的通知组 ID
+	Cover               uint8    `json:"cover"`
 
 	EnableTriggerTask      bool   `gorm:"default: false" json:"enable_trigger_task,omitempty"`
 	HideForGuest           bool   `json:"hide_for_guest,omitempty"` // 对游客隐藏
@@ -310,6 +311,11 @@ func (m *Service) HasPermission(ctx *gin.Context) bool {
 	tok, _ := v.(APITokenAccessor)
 	if tok == nil {
 		return true
+	}
+	if len(m.ServerGroupIDs) > 0 {
+		// Future group members cannot be bounded by a token's current server list.
+		wl, ok := tok.(APITokenWhitelistView)
+		return ok && len(wl.ServerIDs()) == 0
 	}
 	switch m.Cover {
 	case ServiceCoverAll:

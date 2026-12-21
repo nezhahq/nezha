@@ -478,6 +478,14 @@ func (c *NotificationClass) SendNotification(notificationGroupID uint64, desc st
 }
 
 func (c *NotificationClass) sendNotification(ctx context.Context, notificationGroupID uint64, desc string, muteLabel string, ext ...*model.Server) bool {
+	return c.deliverNotification(ctx, notificationGroupID, desc, muteLabel, nil, ext...)
+}
+
+func (c *NotificationClass) SendTaskNotification(groupID uint64, message string, server *model.Server, task model.TaskNotification) bool {
+	return c.deliverNotification(context.Background(), groupID, message, "", &task, server)
+}
+
+func (c *NotificationClass) deliverNotification(ctx context.Context, notificationGroupID uint64, desc string, muteLabel string, task *model.TaskNotification, ext ...*model.Server) bool {
 	fullMuteLabel := ""
 	if muteLabel != "" {
 		fullMuteLabel = NotificationMuteLabel.AppendNotificationGroupName(muteLabel, c.GetGroupName(notificationGroupID))
@@ -503,14 +511,14 @@ func (c *NotificationClass) sendNotification(ctx context.Context, notificationGr
 		if len(ext) > 0 {
 			server = ext[0]
 		}
-		if !c.sendRecipient(ctx, notificationGroupID, id, desc, fullMuteLabel, server) {
+		if !c.sendRecipient(ctx, notificationGroupID, id, desc, fullMuteLabel, server, task) {
 			allDelivered = false
 		}
 	}
 	return allDelivered
 }
 
-func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroupID, id uint64, desc, fullMuteLabel string, server *model.Server) bool {
+func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroupID, id uint64, desc, fullMuteLabel string, server *model.Server, task *model.TaskNotification) bool {
 	cacheKey := ""
 	if fullMuteLabel != "" {
 		cacheKey = notificationMethodMuteLabel(fullMuteLabel, id)
@@ -553,7 +561,7 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 	if c.sendForTest != nil {
 		err = c.sendForTest(n, desc, server)
 	} else {
-		err = (&model.NotificationServerBundle{Notification: n, Server: server, Loc: Loc}).SendContext(ctx, desc)
+		err = (&model.NotificationServerBundle{Notification: n, Server: server, Loc: Loc, Task: task}).SendContext(ctx, desc)
 	}
 	if err != nil {
 		// Webhook errors can contain a credential-bearing request URL. Keep

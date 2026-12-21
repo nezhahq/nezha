@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jinzhu/copier"
 	"gorm.io/gorm"
 
 	"github.com/nezhahq/nezha/model"
@@ -24,14 +23,7 @@ import (
 // @Success 200 {object} model.CommonResponse[[]model.AlertRule]
 // @Router /alert-rule [get]
 func listAlertRule(c *gin.Context) ([]*model.AlertRule, error) {
-	singleton.AlertsLock.RLock()
-	defer singleton.AlertsLock.RUnlock()
-
-	var ar []*model.AlertRule
-	if err := copier.Copy(&ar, &singleton.Alerts); err != nil {
-		return nil, err
-	}
-	return ar, nil
+	return singleton.CopyAlertRules(), nil
 }
 
 // Add Alert Rule
@@ -214,6 +206,9 @@ func validateRule(c *gin.Context, r *model.AlertRule) error {
 			}
 
 			if !rule.IsTransferDurationRule() {
+				if len(rule.CycleAdjustments) > 0 {
+					return singleton.Localizer.ErrorT("unsupported rule type")
+				}
 				if rule.Duration < 3 {
 					return singleton.Localizer.ErrorT("duration need to be at least 3")
 				}
@@ -239,6 +234,9 @@ func validateRule(c *gin.Context, r *model.AlertRule) error {
 				if rule.CycleStart.After(time.Now()) {
 					return singleton.Localizer.ErrorT("cycle_start is a future value")
 				}
+				if err := validateCycleAdjustments(c, r.GetUserID(), rule); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
@@ -261,5 +259,33 @@ func validateRule(c *gin.Context, r *model.AlertRule) error {
 		return err
 	}
 
+	return nil
+}
+
+func validateCycleAdjustments(c *gin.Context, owner uint64, rule *model.Rule) error {
+	if len(rule.CycleAdjustments) == 0 {
+		return nil
+	}
+	start := rule.GetTransferDurationStart()
+	for id, adjustment := range rule.CycleAdjustments {
+		if adjustment.Bytes == 0 || (!adjustment.PeriodStart.IsZero() && adjustment.PeriodStart.Before(start)) {
+			delete(rule.CycleAdjustments, id)
+			continue
+		}
+		if adjustment.Bytes < -model.MaxCycleAdjustmentBytes || adjustment.Bytes > model.MaxCycleAdjustmentBytes || adjustment.PeriodStart.After(start) {
+			return singleton.Localizer.ErrorT("invalid rule thresholds")
+		}
+		server, ok := singleton.ServerShared.Get(id)
+		if !ok || server == nil || !server.HasPermission(c) ||
+			(server.GetUserID() != owner && (model.OwnerIsAdminLookup == nil || !model.OwnerIsAdminLookup(owner))) {
+			return singleton.Localizer.ErrorT("permission denied")
+		}
+		if rule.Ignore[id] != (rule.Cover == model.RuleCoverIgnoreAll) {
+			delete(rule.CycleAdjustments, id)
+			continue
+		}
+		adjustment.PeriodStart = start
+		rule.CycleAdjustments[id] = adjustment
+	}
 	return nil
 }

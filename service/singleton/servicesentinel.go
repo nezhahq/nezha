@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jinzhu/copier"
 	"github.com/robfig/cron/v3"
 	"golang.org/x/exp/constraints"
 
@@ -390,6 +389,37 @@ func (ss *ServiceSentinel) UpdateServiceList() {
 	sortServices(ss.serviceList)
 }
 
+// UpdateServerGroups publishes committed selections without restarting probes
+// or invalidating service status. Readers may still hold the previous pointers.
+func (ss *ServiceSentinel) UpdateServerGroups(groupsByService map[uint64][]uint64) {
+	ss.servicesLock.Lock()
+	defer ss.servicesLock.Unlock()
+	ss.serviceListLock.Lock()
+	defer ss.serviceListLock.Unlock()
+
+	for id, groups := range groupsByService {
+		if current := ss.services[id]; current != nil {
+			next := *current
+			next.ServerGroupIDs = slices.Clone(groups)
+			ss.services[id] = &next
+		}
+	}
+	for i, service := range ss.serviceList {
+		if _, changed := groupsByService[service.ID]; changed {
+			ss.serviceList[i] = ss.services[service.ID]
+		}
+	}
+}
+
+func (ss *ServiceSentinel) scheduleService(service *model.Service) (cron.EntryID, error) {
+	id := service.ID
+	return CronShared.AddFunc(service.CronSpec(), func() {
+		if current, ok := ss.Get(id); ok {
+			ss.dispatchBus <- current
+		}
+	})
+}
+
 // loadServiceHistory 加载服务监控器的历史状态信息
 func (ss *ServiceSentinel) loadServiceHistory() error {
 	var services []*model.Service
@@ -421,16 +451,14 @@ func (ss *ServiceSentinel) loadServiceHistory() error {
 			log.Printf("NEZHA>> quarantining service %d: %v", service.ID, err)
 			continue
 		}
-		task := service
-		// 通过cron定时将服务监控任务传递给任务调度管道
-		service.CronJobID, err = CronShared.AddFunc(task.CronSpec(), func() {
-			ss.dispatchBus <- task
-		})
+		service.CronJobID, err = ss.scheduleService(service)
 		if err != nil {
 			log.Printf("NEZHA>> quarantining service %d: %v", service.ID, err)
 			continue
 		}
+		ss.servicesLock.Lock()
 		ss.services[service.ID] = service
+		ss.servicesLock.Unlock()
 		ss.serviceCurrentStatusData[service.ID] = new(serviceTaskStatus)
 		ss.serviceCurrentStatusData[service.ID].result = make([]serviceWindowBucket, 0, _CurrentStatusSize)
 		ss.serviceStatusToday[service.ID] = &_TodayStatsOfService{}
@@ -580,9 +608,7 @@ func (ss *ServiceSentinel) Update(m *model.Service) error {
 
 	var err error
 	// 写入新任务
-	m.CronJobID, err = CronShared.AddFunc(m.CronSpec(), func() {
-		ss.dispatchBus <- m
-	})
+	m.CronJobID, err = ss.scheduleService(m)
 	if err != nil {
 		return err
 	}
@@ -691,16 +717,26 @@ func (ss *ServiceSentinel) LoadStats() map[uint64]*serviceResponseItem {
 		ss.monthlyStatus[k].CurrentUp = v.Up
 	}
 
-	return ss.monthlyStatus
+	// Snapshot both the service metadata and day buckets under the same locks.
+	// They can change while the HTTP handler filters and encodes this response.
+	stats := make(map[uint64]*serviceResponseItem, len(ss.monthlyStatus))
+	for id, live := range ss.monthlyStatus {
+		item := *live
+		item.Up = new(*live.Up)
+		item.Down = new(*live.Down)
+		item.Delay = new(*live.Delay)
+		stats[id] = &item
+	}
+	return stats
 }
 
 func (ss *ServiceSentinel) CopyStats() map[uint64]model.ServiceResponseItem {
-	var stats map[uint64]*serviceResponseItem
-	copier.Copy(&stats, ss.LoadStats())
+	stats := ss.LoadStats()
 
 	sri := make(map[uint64]model.ServiceResponseItem)
 	for k, service := range stats {
 		service.ServiceName = service.service.Name
+		service.DisplayIndex = service.service.DisplayIndex
 		sri[k] = service.ServiceResponseItem
 	}
 
@@ -747,19 +783,9 @@ func canReportServiceResult(service *model.Service, reporter *model.Server, task
 	if service == nil || reporter == nil || uint64(service.Type) != taskType {
 		return false
 	}
-	switch service.Cover {
-	case model.ServiceCoverAll:
-		if service.SkipServers[reporter.ID] {
-			return false
-		}
-	case model.ServiceCoverIgnoreAll:
-		if !service.SkipServers[reporter.ID] {
-			return false
-		}
-	default:
+	if !ServiceCoversServer(service, reporter.ID) {
 		return false
 	}
-
 	return serverTaskResultAdmitted(reporter, service.UserID)
 }
 

@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
+	"time"
 	_ "time/tzdata"
 
 	"github.com/gin-gonic/gin"
@@ -253,6 +254,9 @@ func main() {
 
 	var muxServerHTTPS *http.Server
 	if httpsListener != nil {
+		certificates := &dashboardCertificates{}
+		certificates.active.Store(httpsCertificate)
+		go certificates.watch(restartCtx, singleton.Conf.HTTPS.TLSCertPath, singleton.Conf.HTTPS.TLSKeyPath, 30*time.Second)
 		muxServerHTTPS = &http.Server{
 			ReadHeaderTimeout: dashboardReadHeaderTimeout,
 			MaxHeaderBytes:    dashboardMaxHeaderBytes,
@@ -261,7 +265,7 @@ func main() {
 			Handler:           muxHandler,
 			TLSConfig: &tls.Config{
 				InsecureSkipVerify: singleton.Conf.HTTPS.InsecureTLS,
-				Certificates:       []tls.Certificate{*httpsCertificate},
+				GetCertificate:     certificates.get,
 			},
 		}
 	}

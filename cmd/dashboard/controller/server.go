@@ -215,6 +215,7 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 	// transferID-guarded delete inside OnServersDeleted is the
 	// authoritative protection against that race; the ordering here is
 	// belt and braces.
+	singleton.InvalidateServiceGroups()
 	singleton.ServerTransferShared.OnServersDeleted(deleted)
 	singleton.ServerShared.Delete(deleted)
 	singleton.DeleteServerSnapshots(deleted)
