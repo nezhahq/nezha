@@ -1,6 +1,7 @@
 package tsdb
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sort"
@@ -237,17 +238,18 @@ func (db *TSDB) queryMetricByServiceID(metric MetricType, serviceID string, tr s
 		return nil, err
 	}
 
-	deadline := uint64(time.Now().Add(30 * time.Second).Unix())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	var search storage.Search
-	search.Init(nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000, deadline)
+	search.Init(ctx, nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000)
 	defer search.MustClose()
 
 	result := make(map[uint64][]metricPoint)
 	var timestamps []int64
 	var values []float64
 
-	for search.NextMetricBlock() {
+	for search.NextMetricBlock(ctx) {
 		mbr := search.MetricBlockRef
 		var block storage.Block
 		mbr.BlockRef.MustReadBlock(&block)
@@ -483,17 +485,18 @@ func (db *TSDB) QueryServerMetrics(serverID uint64, metric MetricType, period Qu
 		return nil, err
 	}
 
-	deadline := uint64(time.Now().Add(30 * time.Second).Unix())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	var search storage.Search
-	search.Init(nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000, deadline)
+	search.Init(ctx, nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000)
 	defer search.MustClose()
 
 	var points []rawDataPoint
 	var timestamps []int64
 	var values []float64
 
-	for search.NextMetricBlock() {
+	for search.NextMetricBlock(ctx) {
 		mbr := search.MetricBlockRef
 		var block storage.Block
 		mbr.BlockRef.MustReadBlock(&block)
@@ -610,17 +613,18 @@ func (db *TSDB) queryMetricByServerID(metric MetricType, serverID string, tr sto
 		return nil, err
 	}
 
-	deadline := uint64(time.Now().Add(30 * time.Second).Unix())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	var search storage.Search
-	search.Init(nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000, deadline)
+	search.Init(ctx, nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000)
 	defer search.MustClose()
 
 	result := make(map[uint64][]metricPoint)
 	var timestamps []int64
 	var values []float64
 
-	for search.NextMetricBlock() {
+	for search.NextMetricBlock(ctx) {
 		mbr := search.MetricBlockRef
 		var block storage.Block
 		mbr.BlockRef.MustReadBlock(&block)
