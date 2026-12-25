@@ -179,6 +179,23 @@ type Client struct {
 
 func NewClient() *Client { return &Client{open: openReleaseURL} }
 
+// Open requests a release asset. The caller closes the response body.
+func (c *Client) Open(ctx context.Context, address string) (*http.Response, error) {
+	return c.open(ctx, address)
+}
+
+// LatestRelease returns the release the server presents as the latest one,
+// which is never a draft or a prerelease.
+func (c *Client) LatestRelease(ctx context.Context, repository string) (Release, error) {
+	api, err := RepositoryAPI(repository)
+	if err != nil {
+		return Release{}, err
+	}
+	var release Release
+	err = c.readJSON(ctx, api+"/releases/latest", &release)
+	return release, err
+}
+
 func (c *Client) readJSON(ctx context.Context, address string, target any) error {
 	response, err := c.open(ctx, address)
 	if err != nil {

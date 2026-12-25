@@ -20,6 +20,7 @@ func TestServiceMonitorTypeAllowlist(t *testing.T) {
 		TaskTypeServerTransferApply,
 		TaskTypeExec,
 		TaskTypeFsTransfer,
+		TaskTypeUpgradeFromDashboard,
 		255,
 	} {
 		require.False(t, IsServiceMonitorType(taskType), "privileged/unknown type %d must be rejected", taskType)

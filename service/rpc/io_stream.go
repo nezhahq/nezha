@@ -17,6 +17,7 @@ const (
 	PurposeTerminal
 	PurposeFileManager
 	PurposeNAT
+	PurposeAgentUpdate
 )
 
 type ioStreamContext struct {

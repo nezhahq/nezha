@@ -226,20 +226,29 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 // @Summary Force update Agent
 // @Security BearerAuth
 // @Schemes
-// @Description Force update Agent
+// @Description Force update Agent. In "agent" mode every agent downloads the release itself and success means it was told to. In "dashboard" mode the dashboard downloads the release and streams it to the agents, which then need no access to a release server; success means the agent installed it or was up to date, and pending lists the servers still being updated in the background.
 // @Tags auth required
 // @Accept json
 // @param request body []uint64 true "id list"
+// @Param mode query string false "Who downloads the release" Enums(agent, dashboard) default(agent)
 // @Produce json
-// @Success 200 {object} model.CommonResponse[model.ServerTaskResponse]
+// @Success 200 {object} model.CommonResponse[model.ForceUpdateResponse]
 // @Router /force-update/server [post]
-func forceUpdateServer(c *gin.Context) (*model.ServerTaskResponse, error) {
+func forceUpdateServer(c *gin.Context) (*model.ForceUpdateResponse, error) {
 	var forceUpdateServers []uint64
 	if err := c.ShouldBindJSON(&forceUpdateServers); err != nil {
 		return nil, err
 	}
 
-	forceUpdateResp := new(model.ServerTaskResponse)
+	switch c.DefaultQuery("mode", model.AgentUpdateModeAgent) {
+	case model.AgentUpdateModeAgent:
+	case model.AgentUpdateModeDashboard:
+		return updateAgentsFromDashboard(c, forceUpdateServers), nil
+	default:
+		return nil, errors.New("unknown agent update mode")
+	}
+
+	forceUpdateResp := new(model.ForceUpdateResponse)
 
 	for _, sid := range forceUpdateServers {
 		server, _ := singleton.ServerShared.Get(sid)
