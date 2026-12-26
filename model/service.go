@@ -38,6 +38,10 @@ const (
 	TaskTypeFsWrite
 	TaskTypeFsDelete
 	TaskTypeFsTransfer
+	// TaskTypeUpgradeFromDashboard: the agent installs a release archive that
+	// the dashboard streams to it, see AgentUpdateTask. Agents that predate the
+	// type ignore it without replying.
+	TaskTypeUpgradeFromDashboard
 )
 
 // IsServiceMonitorType reports whether t is a passive service probe. Service

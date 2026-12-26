@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -652,5 +653,33 @@ func TestClearedServiceHistoryRetentionOverridesEnvironment(t *testing.T) {
 	if restarted.AutoHistoryRetentionDays() != 0 || restarted.ServiceHistoryRetentionDays != 0 {
 		t.Errorf("the environment enabled the automatic cleanup again: mirror=%d field=%d",
 			restarted.AutoHistoryRetentionDays(), restarted.ServiceHistoryRetentionDays)
+	}
+}
+
+func TestAgentUpdateRepositoriesPersistAcrossSettingsSaves(t *testing.T) {
+	t.Setenv(JWTSecretEnvKey, "secret-from-environment")
+	for _, tc := range []struct {
+		name, yaml string
+		want       []string
+	}{
+		{"official only", "agent_update_repositories: []\n", nil},
+		{"additional GitHub repositories", "agent_update_repositories:\n  - someone/fork\n  - another/agent\n", []string{"someone/fork", "another/agent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := newTempConfig(t, "agent_secret_key: none\n"+tc.yaml)
+			t.Cleanup(func() { os.Remove(path) })
+			for range 2 {
+				c := &Config{}
+				if err := c.Read(path, nil); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(c.AgentUpdateRepositories, tc.want) {
+					t.Fatalf("repositories = %q, want %q", c.AgentUpdateRepositories, tc.want)
+				}
+				if err := c.Save(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

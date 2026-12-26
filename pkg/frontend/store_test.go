@@ -97,6 +97,27 @@ func TestReleaseListFiltersDistributionAndPreservesPagination(t *testing.T) {
 	}
 }
 
+func TestLatestReleaseUsesRepositoryAPI(t *testing.T) {
+	client := &Client{open: func(_ context.Context, address string) (*http.Response, error) {
+		if address != "https://api.github.com/repos/nezhahq/agent/releases/latest" {
+			return nil, fmt.Errorf("unexpected request to %s", address)
+		}
+		body := `{"tag_name":"v2.13.0","assets":[{"name":"a.zip","browser_download_url":"https://files/a.zip","size":7,"digest":"sha256:00"}]}`
+		return &http.Response{Body: io.NopCloser(strings.NewReader(body))}, nil
+	}}
+	release, err := client.LatestRelease(t.Context(), "https://github.com/nezhahq/agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Asset{Name: "a.zip", URL: "https://files/a.zip", Size: 7, Digest: "sha256:00"}
+	if release.Tag != "v2.13.0" || len(release.Assets) != 1 || release.Assets[0] != want {
+		t.Fatalf("unexpected release: %+v", release)
+	}
+	if _, err := client.LatestRelease(t.Context(), "https://example.com/owner/repo"); err == nil {
+		t.Fatal("repositories without a known API must be rejected")
+	}
+}
+
 func TestReleaseResponsesBoundListLengths(t *testing.T) {
 	serve := func(body string) *Client {
 		return &Client{open: func(context.Context, string) (*http.Response, error) {

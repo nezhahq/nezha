@@ -226,20 +226,24 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 // @Summary Force update Agent
 // @Security BearerAuth
 // @Schemes
-// @Description Force update Agent
+// @Description Instruct each Agent to download its own update. Success confirms dispatch only.
 // @Tags auth required
 // @Accept json
 // @param request body []uint64 true "id list"
 // @Produce json
-// @Success 200 {object} model.CommonResponse[model.ServerTaskResponse]
+// @Success 200 {object} model.CommonResponse[model.ForceUpdateResponse]
 // @Router /force-update/server [post]
-func forceUpdateServer(c *gin.Context) (*model.ServerTaskResponse, error) {
+func forceUpdateServer(c *gin.Context) (*model.ForceUpdateResponse, error) {
 	var forceUpdateServers []uint64
 	if err := c.ShouldBindJSON(&forceUpdateServers); err != nil {
 		return nil, err
 	}
 
-	forceUpdateResp := new(model.ServerTaskResponse)
+	if c.DefaultQuery("mode", "agent") != "agent" {
+		return nil, errors.New("unknown agent update mode")
+	}
+
+	forceUpdateResp := new(model.ForceUpdateResponse)
 
 	for _, sid := range forceUpdateServers {
 		server, _ := singleton.ServerShared.Get(sid)

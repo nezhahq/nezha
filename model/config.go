@@ -95,6 +95,10 @@ type Config struct {
 
 	AvgPingCount int `koanf:"avg_ping_count" json:"avg_ping_count,omitempty"`
 
+	// AgentUpdateRepositories lists additional GitHub owner/repo pairs allowed
+	// for dashboard delivery. Only the official sources are enabled by default.
+	AgentUpdateRepositories []string `koanf:"agent_update_repositories" json:"agent_update_repositories,omitempty"`
+
 	NATMemberDomains []string `koanf:"nat_member_domains" json:"nat_member_domains,omitempty"`
 
 	Debug          bool   `koanf:"debug" json:"debug,omitempty"`           // debug模式开关
