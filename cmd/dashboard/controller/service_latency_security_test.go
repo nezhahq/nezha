@@ -13,9 +13,7 @@ import (
 	"github.com/nezhahq/nezha/service/singleton"
 )
 
-// A number beyond the float32 range is refused by encoding/json while binding
-// and binds as an infinity under the go_json build tag; neither build may
-// persist it, or the service list stops being valid JSON for every admin.
+// Neither JSON decoder may let an overflowing latency reach persistence.
 func TestServiceRejectsOutOfRangeLatency(t *testing.T) {
 	setupCoverPATFixture(t)
 	r := serviceTypeSecurityRouter()
