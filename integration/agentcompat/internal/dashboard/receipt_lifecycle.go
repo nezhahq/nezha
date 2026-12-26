@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 func (dashboard *Dashboard) MCPReceiptCursor() MCPReceiptCursor {
@@ -27,6 +28,26 @@ func (dashboard *Dashboard) MCPReceiptEventsAfter(cursor MCPReceiptCursor) []MCP
 }
 
 func (dashboard *Dashboard) WaitForMCPReceiptPairs(ctx context.Context, cursor MCPReceiptCursor, expectations []MCPReceiptExpectation) ([]MCPReceiptPair, error) {
+	return dashboard.waitForMCPReceiptPairs(ctx, cursor, expectations, nil)
+}
+
+// WaitForMCPTaskPair isolates one operation when other Agents can still
+// deliver receipts after the cursor. Duplicate matching tasks are errors.
+func (dashboard *Dashboard) WaitForMCPTaskPair(ctx context.Context, cursor MCPReceiptCursor, serverID, taskType uint64) (MCPReceiptPair, error) {
+	if serverID == 0 || taskType == 0 {
+		return MCPReceiptPair{}, errors.New("MCP receipt requires a server and task type")
+	}
+	want := MCPReceiptExpectation{ServerID: serverID, TaskType: taskType}
+	pairs, err := dashboard.waitForMCPReceiptPairs(ctx, cursor, []MCPReceiptExpectation{want}, func(event MCPReceiptEvent) bool {
+		return event.ServerID != serverID || event.TaskType != taskType
+	})
+	if err != nil {
+		return MCPReceiptPair{}, err
+	}
+	return pairs[0], nil
+}
+
+func (dashboard *Dashboard) waitForMCPReceiptPairs(ctx context.Context, cursor MCPReceiptCursor, expectations []MCPReceiptExpectation, unrelated func(MCPReceiptEvent) bool) ([]MCPReceiptPair, error) {
 	if len(expectations) == 0 {
 		return nil, errors.New("MCP receipt expectations are empty")
 	}
@@ -35,6 +56,9 @@ func (dashboard *Dashboard) WaitForMCPReceiptPairs(ctx context.Context, cursor M
 		notify, closed := dashboard.eventNotify, dashboard.eventClosed
 		events := append([]MCPReceiptEvent(nil), dashboard.mcpReceiptEvents...)
 		dashboard.eventMu.RUnlock()
+		if unrelated != nil {
+			events = slices.DeleteFunc(events, unrelated)
+		}
 		pairs, complete, err := matchMCPReceiptPairs(events, cursor, expectations)
 		if err != nil {
 			return nil, err

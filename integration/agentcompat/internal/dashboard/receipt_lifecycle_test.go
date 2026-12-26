@@ -3,12 +3,64 @@
 package dashboard
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
-	"github.com/nezhahq/nezha/model"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nezhahq/nezha/model"
 )
+
+func TestMCPTaskPairIsolatesDelayedReceipts(t *testing.T) {
+	dashboard := newWaiterDashboard()
+	dashboard.mcpReceiptEvents = []MCPReceiptEvent{
+		mcpReceiptEvent(1, 2, 9, 7, 100, model.TaskTypeFsWrite, MCPReceiptTask),
+		mcpReceiptEvent(2, 2, 9, 7, 100, model.TaskTypeFsWrite, MCPReceiptResult),
+		mcpReceiptEvent(3, 2, 9, 8, 101, model.TaskTypeFsWrite, MCPReceiptTask),
+		mcpReceiptEvent(4, 2, 9, 7, 102, model.TaskTypeFsRead, MCPReceiptResult),
+		mcpReceiptEvent(5, 2, 9, 7, 103, model.TaskTypeFsWrite, MCPReceiptTask),
+		mcpReceiptEvent(6, 2, 9, 8, 101, model.TaskTypeFsWrite, MCPReceiptResult),
+		mcpReceiptEvent(7, 2, 9, 7, 103, model.TaskTypeFsWrite, MCPReceiptResult),
+	}
+	cursor := MCPReceiptCursor{Sequence: 2}
+	pair, err := dashboard.WaitForMCPTaskPair(t.Context(), cursor, 7, model.TaskTypeFsWrite)
+	require.NoError(t, err)
+	require.Equal(t, dashboard.mcpReceiptEvents[4], pair.Task)
+	require.Equal(t, dashboard.mcpReceiptEvents[6], pair.Result)
+	// The original strict waiter must still see the unrelated events.
+	_, err = dashboard.WaitForMCPReceiptPairs(t.Context(), cursor, []MCPReceiptExpectation{{ServerID: 7, TaskType: model.TaskTypeFsWrite}})
+	require.ErrorContains(t, err, "task receipt mismatch")
+}
+
+func TestMCPTaskPairRequiresOneMatchingResult(t *testing.T) {
+	dashboard := newWaiterDashboard()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cursor := MCPReceiptCursor{}
+	_, err := dashboard.WaitForMCPTaskPair(ctx, cursor, 0, model.TaskTypeFsWrite)
+	require.ErrorContains(t, err, "server and task type")
+	_, err = dashboard.WaitForMCPTaskPair(ctx, cursor, 7, 0)
+	require.ErrorContains(t, err, "server and task type")
+
+	task := mcpReceiptEvent(1, 2, 9, 7, 103, model.TaskTypeFsWrite, MCPReceiptTask)
+	result := mcpReceiptEvent(2, 2, 9, 7, 103, model.TaskTypeFsWrite, MCPReceiptResult)
+	dashboard.mcpReceiptEvents = []MCPReceiptEvent{task}
+	_, err = dashboard.WaitForMCPTaskPair(ctx, cursor, 7, model.TaskTypeFsWrite)
+	require.ErrorIs(t, err, context.Canceled)
+	dashboard.mcpReceiptEvents = append(dashboard.mcpReceiptEvents, result)
+	pair, err := dashboard.WaitForMCPTaskPair(t.Context(), cursor, 7, model.TaskTypeFsWrite)
+	require.NoError(t, err)
+	require.Equal(t, MCPReceiptPair{Task: task, Result: result}, pair)
+
+	dashboard.mcpReceiptEvents = append(dashboard.mcpReceiptEvents, result)
+	_, err = dashboard.WaitForMCPTaskPair(ctx, cursor, 7, model.TaskTypeFsWrite)
+	require.ErrorContains(t, err, "more than once")
+	result.TaskID++
+	dashboard.mcpReceiptEvents = []MCPReceiptEvent{task, result}
+	_, err = dashboard.WaitForMCPTaskPair(ctx, cursor, 7, model.TaskTypeFsWrite)
+	require.ErrorContains(t, err, "unexpected MCP receipt")
+}
 
 func TestMCPReceiptLifecycle_ParsesGenerationScopedTaskAndResultAfterCursor(t *testing.T) {
 	// Given

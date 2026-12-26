@@ -13,9 +13,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nezhahq/nezha/integration/agentcompat/internal/client"
 	"github.com/nezhahq/nezha/integration/agentcompat/internal/dashboard"
+	"github.com/nezhahq/nezha/model"
 )
 
 func runMCPFilesystemOperations(ctx context.Context, assertions *AssertionSet, filesystem mcpFilesystemClient, permission permissionAgentContract, dashboardInstance *dashboard.Dashboard) error {
@@ -68,9 +70,19 @@ func runMCPFilesystemOperations(ctx context.Context, assertions *AssertionSet, f
 	if err := os.Mkdir(permissionDirectory.String(), 0o500); err != nil {
 		return err
 	}
-	permissionResponse, permissionErr := permission.filesystem.write(ctx, mcpFilesystemWrite{relative: "permission-denied/file.txt", content: "denied", encoding: "utf8", mode: "0600"})
-	permissionDeniedObserved := permissionErr == nil && permissionResponse.StructuredContent.Error == "permission denied"
-	assertions.Record("fs.write Agent filesystem permission denial is typed", permission.processContract && permissionDeniedObserved, fmt.Sprintf("%s; uid=%d gid=%d process_contract=%t", permissionResponse.StructuredContent.Error, permission.uid, permission.gid, permission.processContract))
+	// The MCP client reports failed writes as ToolFailure. Match the RPC
+	// receipts as well to distinguish an Agent denial from a Dashboard rejection.
+	cursor := dashboardInstance.MCPReceiptCursor()
+	_, permissionErr := permission.filesystem.write(ctx, mcpFilesystemWrite{relative: "permission-denied/file.txt", content: "denied", encoding: "utf8", mode: "0600"})
+	var failure *client.ToolFailure
+	permissionDenied := errors.As(permissionErr, &failure) && failure.Message == "permission denied"
+	receiptCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	pair, receiptErr := dashboardInstance.WaitForMCPTaskPair(receiptCtx, cursor, permission.filesystem.serverID, model.TaskTypeFsWrite)
+	cancel()
+	agentResponded := receiptErr == nil && pair.Task.TaskID != 0 && pair.Result.TaskID == pair.Task.TaskID
+	assertions.Record("fs.write Agent filesystem permission denial is typed", permission.processContract && permissionDenied && agentResponded,
+		fmt.Sprintf("%s; uid=%d gid=%d agent_handler=%t process_contract=%t agent_rpc_response=%t",
+			errorText(errors.Join(permissionErr, receiptErr)), permission.uid, permission.gid, agentResponded && permissionDenied, permission.processContract, agentResponded))
 	if err := os.Remove(permissionDirectory.String()); err != nil {
 		return err
 	}

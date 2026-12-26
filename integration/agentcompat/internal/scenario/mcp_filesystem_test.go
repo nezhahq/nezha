@@ -39,13 +39,14 @@ func TestMCPFilesystemScenario_RealFlow(t *testing.T) {
 	require.True(t, result.Passed)
 	require.True(t, result.CleanupOK)
 	requireScenarioAssertions(t, result,
+		"meta.whoami exact administrator PAT identity",
 		"fixture path rejections dispatch zero MCP HTTP requests",
 		"fixture path rejections leave outside and symlink targets unchanged",
 		"fs.write Agent filesystem permission denial is typed",
 		"fs.write Agent oversize contract is typed",
 	)
 	requireScenarioAssertionDetails(t, result, map[string]string{
-		"fixture path rejections dispatch zero MCP HTTP requests": "path_rejections_dispatched: 0",
+		"fixture path rejections dispatch zero MCP HTTP requests": "path_rejections_dispatched: 0; matched=8 total=8",
 		"fs.write Agent filesystem permission denial is typed":    "uid=65534 gid=65534 agent_handler=true",
 		"fs.write Agent oversize contract is typed":               "agent_handler=true production_max_write_check=true",
 	})
@@ -109,10 +110,21 @@ func TestMCPFilesystemClient_RejectsUnsafeFixturePathsBeforeDispatch(t *testing.
 			},
 		},
 		{
+			name:   "drive absolute",
+			reason: fixture.PathRejectionAbsolute,
+			configure: func(*testing.T, fixture.AgentRoot) (string, string) {
+				return `C:\outside.txt`, ""
+			},
+			invoke: func(ctx context.Context, filesystem mcpFilesystemClient, candidate string) error {
+				_, err := filesystem.list(ctx, candidate, false)
+				return err
+			},
+		},
+		{
 			name:   "volume",
 			reason: fixture.PathRejectionVolume,
 			configure: func(*testing.T, fixture.AgentRoot) (string, string) {
-				return `C:\outside.txt`, ""
+				return `C:outside.txt`, ""
 			},
 			invoke: func(ctx context.Context, filesystem mcpFilesystemClient, candidate string) error {
 				_, err := filesystem.list(ctx, candidate, false)

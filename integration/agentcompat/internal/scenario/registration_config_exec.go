@@ -268,8 +268,10 @@ func finish(assertions *AssertionSet, runErr error) (Result, error) {
 	return result, runErr
 }
 
+const scopedPATDisplayName = "agentcompat-scope-check"
+
 func createScopedClient(ctx context.Context, dashboardInstance *dashboard.Dashboard, scopes []string) (*client.Client, error) {
-	pat, err := client.DoREST[patRequest, patResponse](ctx, dashboardInstance.Clients().REST, client.RESTRequest[patRequest]{Method: http.MethodPost, Path: "/api/v1/api-tokens", Body: &patRequest{Name: "agentcompat-scope-check", Scopes: scopes}})
+	pat, err := client.DoREST[patRequest, patResponse](ctx, dashboardInstance.Clients().REST, client.RESTRequest[patRequest]{Method: http.MethodPost, Path: "/api/v1/api-tokens", Body: &patRequest{Name: scopedPATDisplayName, Scopes: scopes}})
 	if err != nil {
 		return nil, err
 	}
