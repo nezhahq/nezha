@@ -144,6 +144,7 @@ type qualityEnv struct {
 type qualityWith struct {
 	PersistCredentials *bool  `yaml:"persist-credentials"`
 	GoVersion          string `yaml:"go-version"`
+	GoVersionFile      string `yaml:"go-version-file"`
 	Cache              *bool  `yaml:"cache"`
 	Repository         string `yaml:"repository"`
 	Ref                string `yaml:"ref"`
@@ -170,7 +171,8 @@ func requireCheckoutAndSetupGo(t *testing.T, steps []qualityStep) {
 	require.False(t, *checkout.With.PersistCredentials)
 	setupGo := steps[1]
 	requirePinnedActionRepository(t, setupGo.Uses, "actions/setup-go")
-	require.Equal(t, "^1.26.6", setupGo.With.GoVersion)
+	require.Empty(t, setupGo.With.GoVersion)
+	require.Equal(t, "go.mod", setupGo.With.GoVersionFile)
 	require.NotNil(t, setupGo.With.Cache)
 	require.False(t, *setupGo.With.Cache)
 }

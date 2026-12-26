@@ -1,6 +1,7 @@
 package tsdb
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sort"
@@ -228,6 +229,29 @@ type metricPoint struct {
 	value     float64
 }
 
+// A metric search shares one deadline across index lookup and block iteration.
+type metricSearch struct {
+	storage.Search
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (db *TSDB) startMetricSearch(parent context.Context, tfs *storage.TagFilters, tr storage.TimeRange) *metricSearch {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	search := &metricSearch{ctx: ctx, cancel: cancel}
+	search.Init(ctx, nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000)
+	return search
+}
+
+func (s *metricSearch) next() bool {
+	return s.NextMetricBlock(s.ctx)
+}
+
+func (s *metricSearch) close() {
+	s.MustClose()
+	s.cancel()
+}
+
 func (db *TSDB) queryMetricByServiceID(metric MetricType, serviceID string, tr storage.TimeRange) (map[uint64][]metricPoint, error) {
 	tfs := storage.NewTagFilters()
 	if err := tfs.Add(nil, []byte(metric), false, false); err != nil {
@@ -237,17 +261,14 @@ func (db *TSDB) queryMetricByServiceID(metric MetricType, serviceID string, tr s
 		return nil, err
 	}
 
-	deadline := uint64(time.Now().Add(30 * time.Second).Unix())
-
-	var search storage.Search
-	search.Init(nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000, deadline)
-	defer search.MustClose()
+	search := db.startMetricSearch(context.Background(), tfs, tr)
+	defer search.close()
 
 	result := make(map[uint64][]metricPoint)
 	var timestamps []int64
 	var values []float64
 
-	for search.NextMetricBlock() {
+	for search.next() {
 		mbr := search.MetricBlockRef
 		var block storage.Block
 		mbr.BlockRef.MustReadBlock(&block)
@@ -483,17 +504,14 @@ func (db *TSDB) QueryServerMetrics(serverID uint64, metric MetricType, period Qu
 		return nil, err
 	}
 
-	deadline := uint64(time.Now().Add(30 * time.Second).Unix())
-
-	var search storage.Search
-	search.Init(nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000, deadline)
-	defer search.MustClose()
+	search := db.startMetricSearch(context.Background(), tfs, tr)
+	defer search.close()
 
 	var points []rawDataPoint
 	var timestamps []int64
 	var values []float64
 
-	for search.NextMetricBlock() {
+	for search.next() {
 		mbr := search.MetricBlockRef
 		var block storage.Block
 		mbr.BlockRef.MustReadBlock(&block)
@@ -610,17 +628,14 @@ func (db *TSDB) queryMetricByServerID(metric MetricType, serverID string, tr sto
 		return nil, err
 	}
 
-	deadline := uint64(time.Now().Add(30 * time.Second).Unix())
-
-	var search storage.Search
-	search.Init(nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000, deadline)
-	defer search.MustClose()
+	search := db.startMetricSearch(context.Background(), tfs, tr)
+	defer search.close()
 
 	result := make(map[uint64][]metricPoint)
 	var timestamps []int64
 	var values []float64
 
-	for search.NextMetricBlock() {
+	for search.next() {
 		mbr := search.MetricBlockRef
 		var block storage.Block
 		mbr.BlockRef.MustReadBlock(&block)
