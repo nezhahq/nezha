@@ -74,29 +74,35 @@ func inspectDatabase(path string) (*dbInspection, error) {
 	if !out.integrityOK {
 		return out, nil
 	}
-	rows, err := db.Query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+	// SQLite cannot bind identifiers. Its %w formatter doubles embedded
+	// double quotes so each name stays inside one quoted identifier.
+	rows, err := db.Query(`SELECT name, printf('SELECT COUNT(*) FROM main."%w"', name)
+		FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	type tableCountQuery struct {
+		name, query string
+	}
+	var tables []tableCountQuery
 	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
+		var table tableCountQuery
+		if err := rows.Scan(&table.name, &table.query); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		names = append(names, n)
+		tables = append(tables, table)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, n := range names {
+	for _, table := range tables {
 		var count int64
-		if err := db.QueryRow(`SELECT COUNT(*) FROM "` + strings.ReplaceAll(n, `"`, `""`) + `"`).Scan(&count); err != nil {
+		if err := db.QueryRow(table.query).Scan(&count); err != nil {
 			return nil, err
 		}
-		out.tables[n] = count
+		out.tables[table.name] = count
 	}
 	if _, ok := out.tables["users"]; ok {
 		var admins int64

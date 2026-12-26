@@ -700,6 +700,28 @@ func TestOwnBackupWithBadOriginIsRejected(t *testing.T) {
 	assert.NotContains(t, warningCodes(res), WarnOriginUnverified)
 }
 
+func TestForeignBackupClaimingLocalAuthKeyRequiresValidMAC(t *testing.T) {
+	src := newTestEnv(t)
+	recovery := src.configure()
+	b := src.backup(TriggerManual)
+	dst := newTestEnv(t)
+	dst.configure()
+	require.NotEqual(t, src.m.settings.Encryption.KeyID, dst.m.settings.Encryption.KeyID)
+	localID := authKeyID(dst.m.settings.authKey())
+	require.NotEmpty(t, localID)
+	data := repack(t, src, b, recovery, func(m *Manifest, mac *string) {
+		m.AuthKeyID = localID
+		*mac = ""
+	})
+	res, err := dst.prepareUpload(data)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Checks)
+	assert.False(t, res.CanApply)
+	assert.Empty(t, res.RestoreToken)
+	assert.Equal(t, CheckOrigin, lastCheck(res).Code)
+	assert.False(t, lastCheck(res).OK)
+}
+
 // A backup from another dashboard (whose key this dashboard does not hold)
 // can be restored after an explicit acknowledgement, also when this
 // dashboard is configured itself.
@@ -783,6 +805,26 @@ func TestBackupSizeLimitMatchesRestore(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, res.CanApply)
 	assert.Equal(t, CheckPayload, lastCheck(res).Code)
+}
+
+func TestInspectDatabaseCountsQuotedTableNames(t *testing.T) {
+	e := newTestEnv(t)
+	for _, stmt := range []string{
+		`CREATE TABLE "select" (id INTEGER)`,
+		`CREATE TABLE "disk.""usage"" %w" (id INTEGER)`,
+		`INSERT INTO "disk.""usage"" %w" VALUES (1), (2), (3)`,
+	} {
+		_, err := e.db.Exec(stmt)
+		require.NoError(t, err)
+	}
+	insp, err := inspectDatabase(e.dbPath)
+	require.NoError(t, err)
+	assert.True(t, insp.integrityOK)
+	assert.True(t, insp.hasAdmin)
+	assert.Equal(t, map[string]int64{
+		"users": 1, "servers": 2, "jwt_sessions": 1,
+		"select": 0, `disk."usage" %w`: 3,
+	}, insp.tables)
 }
 
 func TestSQLiteURI(t *testing.T) {

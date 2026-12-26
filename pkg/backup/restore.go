@@ -353,7 +353,8 @@ func (m *Manager) prepare(ctx context.Context, req PrepareRequest) (*PrepareResu
 	// administrator explicitly acknowledges that its origin is unverifiable.
 	authKey := s.authKey()
 	macOK := len(authKey) > 0 && ex.MAC != "" && hmac.Equal([]byte(manifestMAC(authKey, ex.RawManifest)), []byte(ex.MAC))
-	ours := len(authKey) > 0 && (ex.Manifest.AuthKeyID == authKeyID(authKey) || slices.Contains(s.ownKeyIDs(), header.KeyID))
+	ours := len(authKey) > 0 && (hmac.Equal([]byte(ex.Manifest.AuthKeyID), []byte(authKeyID(authKey))) ||
+		slices.Contains(s.ownKeyIDs(), header.KeyID))
 	originVerified := macOK
 	if ours && !macOK {
 		return fail(CheckOrigin, errors.New("the backup claims to come from this dashboard but its authentication code does not match"))
