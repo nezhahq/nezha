@@ -48,6 +48,8 @@ type ServerTaskResponse struct {
 
 type ForceUpdateResponse struct {
 	ServerTaskResponse
+	// DeliveryID identifies the pending deliveries for subsequent status queries.
+	DeliveryID string `json:"delivery_id,omitempty" validate:"optional"`
 	// Pending lists servers whose update was still being delivered when the
 	// request returned. Delivery continues in the background.
 	Pending []uint64 `json:"pending,omitempty" validate:"optional"`

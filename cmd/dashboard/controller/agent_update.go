@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,15 +62,106 @@ type agentUpdateOutcome struct {
 	err      error
 }
 
+// @Summary Deliver Agent updates from the dashboard
+// @Security BearerAuth
+// @Description Success means installed or already up to date. Use delivery_id to follow pending servers.
+// @Tags auth required
+// @Accept json
+// @Param request body []uint64 true "Server IDs"
+// @Produce json
+// @Success 200 {object} model.CommonResponse[model.ForceUpdateResponse]
+// @Router /force-update/dashboard [post]
+func forceUpdateDashboard(c *gin.Context) (*model.ForceUpdateResponse, error) {
+	var ids []uint64
+	if err := c.ShouldBindJSON(&ids); err != nil {
+		return nil, err
+	}
+	return updateAgentsFromDashboard(c, ids), nil
+}
+
+func (outcome agentUpdateOutcome) report(response *model.ForceUpdateResponse, admin bool) {
+	id, err := outcome.serverID, outcome.err
+	switch {
+	case err == nil:
+		response.Success = append(response.Success, id)
+	case errors.Is(err, errAgentOffline):
+		response.Offline = append(response.Offline, id)
+	default:
+		if errors.Is(err, errAgentReleaseUnavailable) && !admin {
+			// The cause describes the dashboard's own network.
+			err = errAgentReleaseUnavailable
+		}
+		response.Failure = append(response.Failure, id)
+		if response.Errors == nil {
+			response.Errors = make(map[uint64]string)
+		}
+		response.Errors[id] = err.Error()
+	}
+}
+
+// Only deliveries still pending at the first reply need to be tracked.
+type pendingAgentUpdates struct {
+	userID  uint64
+	ids     []uint64
+	mu      sync.RWMutex
+	results map[uint64]agentUpdateOutcome
+}
+
+var pendingDeliveries sync.Map
+
+func trackAgentUpdates(userID uint64, ids []uint64, outcomes <-chan agentUpdateOutcome) string {
+	id := rand.Text()
+	batch := &pendingAgentUpdates{userID: userID, ids: ids, results: make(map[uint64]agentUpdateOutcome)}
+	pendingDeliveries.Store(id, batch)
+	go func() {
+		for range ids {
+			outcome := <-outcomes
+			batch.mu.Lock()
+			batch.results[outcome.serverID] = outcome
+			batch.mu.Unlock()
+		}
+		time.AfterFunc(10*time.Minute, func() { pendingDeliveries.Delete(id) })
+	}()
+	return id
+}
+
+// @Summary Get results for previously pending Agent updates
+// @Security BearerAuth
+// @Description Results expire ten minutes after the last delivery finishes.
+// @Tags auth required
+// @Param id path string true "Delivery ID"
+// @Produce json
+// @Success 200 {object} model.CommonResponse[model.ForceUpdateResponse]
+// @Router /force-update/dashboard/{id} [get]
+func getDashboardUpdate(c *gin.Context) (*model.ForceUpdateResponse, error) {
+	value, ok := pendingDeliveries.Load(c.Param("id"))
+	if !ok || value.(*pendingAgentUpdates).userID != getUid(c) {
+		return nil, errors.New("agent update results unavailable")
+	}
+	batch := value.(*pendingAgentUpdates)
+	response := &model.ForceUpdateResponse{}
+	admin := callerIsAdmin(c)
+	batch.mu.RLock()
+	defer batch.mu.RUnlock()
+	for _, id := range batch.ids {
+		server, _ := singleton.ServerShared.Get(id)
+		if server == nil || !server.HasPermission(c) {
+			response.Offline = append(response.Offline, id)
+		} else if outcome, done := batch.results[id]; done {
+			outcome.report(response, admin)
+		} else {
+			response.Pending = append(response.Pending, id)
+			response.DeliveryID = c.Param("id")
+		}
+	}
+	return response, nil
+}
+
 // updateAgentsFromDashboard delivers the newest release to every listed agent
 // and reports how far that got within agentUpdateReplyTimeout.
 func updateAgentsFromDashboard(c *gin.Context, ids []uint64) *model.ForceUpdateResponse {
-	response := &model.ForceUpdateResponse{Errors: make(map[uint64]string)}
-	fail := func(id uint64, err error) {
-		response.Failure = append(response.Failure, id)
-		response.Errors[id] = err.Error()
-	}
-
+	response := &model.ForceUpdateResponse{}
+	admin := callerIsAdmin(c)
 	var targets []uint64
 	for _, id := range model.UniqueIDs(ids) {
 		server, _ := singleton.ServerShared.Get(id)
@@ -79,17 +171,16 @@ func updateAgentsFromDashboard(c *gin.Context, ids []uint64) *model.ForceUpdateR
 			continue
 		}
 		if !agentSupportsDashboardUpdate(server) {
-			fail(id, errAgentUpdateUnsupported)
+			agentUpdateOutcome{id, errAgentUpdateUnsupported}.report(response, admin)
 			continue
 		}
 		if _, busy := agentUpdatesInProgress.LoadOrStore(id, struct{}{}); busy {
-			fail(id, errAgentUpdateInProgress)
+			agentUpdateOutcome{id, errAgentUpdateInProgress}.report(response, admin)
 			continue
 		}
 		targets = append(targets, id)
 	}
 
-	admin := callerIsAdmin(c)
 	outcomes := startAgentUpdates(c, targets)
 	replyTimeout := time.NewTimer(agentUpdateReplyTimeout)
 	defer replyTimeout.Stop()
@@ -98,19 +189,10 @@ func updateAgentsFromDashboard(c *gin.Context, ids []uint64) *model.ForceUpdateR
 		select {
 		case outcome := <-outcomes:
 			unfinished = slices.DeleteFunc(unfinished, func(id uint64) bool { return id == outcome.serverID })
-			switch err := outcome.err; {
-			case err == nil:
-				response.Success = append(response.Success, outcome.serverID)
-			case errors.Is(err, errAgentOffline):
-				response.Offline = append(response.Offline, outcome.serverID)
-			case errors.Is(err, errAgentReleaseUnavailable) && !admin:
-				// The cause describes the dashboard's own network.
-				fail(outcome.serverID, errAgentReleaseUnavailable)
-			default:
-				fail(outcome.serverID, err)
-			}
+			outcome.report(response, admin)
 		case <-replyTimeout.C:
 			response.Pending = unfinished
+			response.DeliveryID = trackAgentUpdates(getUid(c), unfinished, outcomes)
 			return response
 		case <-c.Request.Context().Done():
 			response.Pending = unfinished
@@ -205,7 +287,14 @@ func deliverAgentUpdate(ctx context.Context, stream agentUpdateStream) error {
 		_ = writeAgentUpdateMessage(stream, model.AgentUpdateManifest{Error: errAgentReleaseUnavailable.Error()})
 		return fmt.Errorf("%w: %w", errAgentReleaseUnavailable, cause)
 	}
-	pkg, err := agentReleases.Latest(ctx, request.Repo, request.OS, request.Arch)
+	if !semver.IsValid("v"+request.Version) || request.OS == "" || request.Arch == "" {
+		return refuse(errors.New("invalid agent version or platform"))
+	}
+	repo, err := agentrelease.ResolveRepository(request.Source, request.Repo, singleton.Conf.AgentUpdateRepositories)
+	if err != nil {
+		return refuse(err)
+	}
+	pkg, err := agentReleases.Latest(ctx, repo, request.OS, request.Arch)
 	if err != nil {
 		return refuse(err)
 	}
@@ -233,6 +322,9 @@ func deliverAgentUpdate(ctx context.Context, stream agentUpdateStream) error {
 	}
 	if result.Error != "" {
 		return errors.New("agent could not install the update: " + result.Error)
+	}
+	if !result.Installed || result.Version != pkg.Version {
+		return errors.New("agent did not confirm installation of the requested version")
 	}
 	return nil
 }

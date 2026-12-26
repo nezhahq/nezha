@@ -339,3 +339,76 @@ func TestFailedLookupIsRememberedBriefly(t *testing.T) {
 	_, err := store.Latest(t.Context(), "", "linux", "amd64")
 	require.NoError(t, err)
 }
+
+func TestResolveRepository(t *testing.T) {
+	for _, tc := range []struct{ source, repo, want string }{
+		{"", "", upstreamRepo}, {"github", upstreamRepo, upstreamRepo},
+		{"atomgit", mirrorRepo, upstreamMirror}, {"atomgit", "", upstreamMirror},
+		{"", "someone/fork", "someone/fork"}, {"github", "someone/fork", "someone/fork"},
+		{"", mirrorRepo, ""}, {"atomgit", upstreamRepo, ""}, {"atomgit", "someone/fork", ""},
+		{"github", "unknown/fork", ""}, {"github", upstreamMirror, ""}, {"other", upstreamRepo, ""},
+	} {
+		got, err := ResolveRepository(tc.source, tc.repo, []string{"someone/fork", upstreamMirror})
+		require.Equal(t, tc.want, got, "%+v", tc)
+		require.Equal(t, tc.want == "", err != nil, "%+v", tc)
+	}
+	_, err := ResolveRepository("github", "someone/fork", nil)
+	require.Error(t, err)
+}
+
+func TestLatestUsesAtomGitDirectly(t *testing.T) {
+	server := newFakeServer()
+	server.releases[upstreamMirror] = frontend.Release{Tag: "v2.13.0", Assets: []frontend.Asset{assetFor(linuxZip, "https://mirror/linux", []byte("build"))}}
+	repo, err := ResolveRepository("atomgit", mirrorRepo, nil)
+	require.NoError(t, err)
+	pkg, err := newStore(server).Latest(t.Context(), repo, "linux", "amd64")
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://mirror/linux"}, pkg.urls)
+	require.Zero(t, server.count(server.lookups, upstreamURL))
+}
+
+func TestLatestMirrorRequiresMatchingVerifiableBuild(t *testing.T) {
+	build := []byte("build")
+	good := assetFor(linuxZip, "https://mirror/linux", build)
+	for name, tc := range map[string]struct {
+		repo, tag           string
+		asset               frontend.Asset
+		brokenList, success bool
+	}{
+		"missing digest":                    {upstreamRepo, "v2.13.0", good, false, true},
+		"unreachable checksums":             {upstreamRepo, "v2.13.0", good, true, true},
+		"older version":                     {upstreamRepo, "v2.12.9", good, false, false},
+		"different version on list failure": {upstreamRepo, "v2.14.0", good, true, false},
+		"wrong platform":                    {upstreamRepo, "v2.13.0", assetFor("nezha-agent_linux_arm64.zip", "https://mirror/arm64", build), false, false},
+		"unverified mirror":                 {upstreamRepo, "v2.13.0", frontend.Asset{Name: linuxZip, URL: good.URL, Size: 5}, false, false},
+		"custom repository":                 {"someone/fork", "v2.13.0", good, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newFakeServer()
+			github := frontend.Release{Tag: "v2.13.0", Assets: []frontend.Asset{{Name: linuxZip, URL: "https://files/linux", Size: 5}}}
+			if tc.brokenList {
+				github.Assets = append(github.Assets, frontend.Asset{Name: checksumsName, URL: "https://files/list"})
+			}
+			server.releases["https://github.com/"+tc.repo] = github
+			server.releases[upstreamMirror] = frontend.Release{Tag: tc.tag, Assets: []frontend.Asset{tc.asset}}
+			store := newStore(server)
+			for range 2 {
+				pkg, err := store.Latest(t.Context(), tc.repo, "linux", "amd64")
+				if tc.success {
+					require.NoError(t, err)
+					require.Equal(t, digestOf(build), pkg.SHA256)
+					require.Equal(t, []string{good.URL}, pkg.urls)
+				} else {
+					require.Error(t, err)
+					require.Nil(t, pkg)
+				}
+			}
+			require.Equal(t, 1, server.count(server.lookups, "https://github.com/"+tc.repo))
+			if tc.repo == upstreamRepo {
+				require.Equal(t, 1, server.count(server.lookups, upstreamMirror))
+			} else {
+				require.Zero(t, server.count(server.lookups, upstreamMirror))
+			}
+		})
+	}
+}

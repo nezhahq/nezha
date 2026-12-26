@@ -1,14 +1,5 @@
 package model
 
-// Values of the mode query parameter of POST /force-update/server.
-const (
-	// AgentUpdateModeAgent tells the agent to download the release itself.
-	AgentUpdateModeAgent = "agent"
-	// AgentUpdateModeDashboard downloads the release on the dashboard and
-	// streams it to the agent, for agents without access to a release server.
-	AgentUpdateModeDashboard = "dashboard"
-)
-
 // AgentUpdateTask is the Task.Data of TaskTypeUpgradeFromDashboard. The agent
 // attaches to the IOStream and the two sides exchange, one JSON frame each:
 //
@@ -26,8 +17,9 @@ type AgentUpdateRequest struct {
 	Version string `json:"version"`
 	OS      string `json:"os"`
 	Arch    string `json:"arch"`
-	// Repo is the GitHub repository ("owner/repo") compiled into a custom
-	// build. Empty means the upstream releases.
+	// Source identifies the release host. Older clients omit it for GitHub.
+	Source string `json:"source,omitempty"`
+	// Repo is an owner/repository pair on that host.
 	Repo  string `json:"repo,omitempty"`
 	Error string `json:"error,omitempty"`
 }
@@ -42,5 +34,7 @@ type AgentUpdateManifest struct {
 }
 
 type AgentUpdateResult struct {
-	Error string `json:"error,omitempty"`
+	Installed bool   `json:"installed"`
+	Version   string `json:"version,omitempty"`
+	Error     string `json:"error,omitempty"`
 }

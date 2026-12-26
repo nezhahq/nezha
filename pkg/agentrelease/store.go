@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,8 @@ import (
 const (
 	upstreamRepo = "nezhahq/agent"
 	// The mirror carries the upstream releases under the same tags and file names.
-	upstreamMirror = "https://atomgit.com/naiba/nezha-agent"
+	mirrorRepo     = "naiba/nezha-agent"
+	upstreamMirror = "https://atomgit.com/" + mirrorRepo
 
 	checksumsName = "checksums.txt"
 	maxChecksums  = 1 << 20
@@ -69,8 +71,9 @@ type releaseServer interface {
 
 // release maps archive names to the packages of one release.
 type release struct {
-	version  string
-	packages map[string]*Package
+	version         string
+	packages        map[string]*Package
+	missingChecksum map[string]bool
 }
 
 type cachedRelease struct {
@@ -116,21 +119,51 @@ func newStore(server releaseServer) *Store {
 	}
 }
 
-// Latest returns the newest agent build for a platform. repo is a GitHub
-// "owner/repo"; empty means the upstream releases.
+// ResolveRepository limits agent requests to the official sources and
+// additional GitHub repositories explicitly enabled by the operator.
+func ResolveRepository(source, repo string, allowed []string) (string, error) {
+	switch source {
+	case "", "github": // Older agents only reported their GitHub repository.
+		if repo == "" || repo == upstreamRepo {
+			return upstreamRepo, nil
+		}
+		if githubRepo.MatchString(repo) && slices.Contains(allowed, repo) {
+			return repo, nil
+		}
+	case "atomgit":
+		if repo == "" || repo == mirrorRepo {
+			return upstreamMirror, nil
+		}
+	}
+	return "", errors.New("agent release source or repository is not allowed")
+}
+
+// Latest returns the newest build for a platform from a resolved repository.
 func (s *Store) Latest(ctx context.Context, repo, goos, goarch string) (*Package, error) {
 	if repo == "" {
 		repo = upstreamRepo
 	}
-	if !githubRepo.MatchString(repo) {
+	if repo != upstreamMirror && !githubRepo.MatchString(repo) {
 		return nil, errors.New("invalid agent release repository")
 	}
 	latest, err := s.latestRelease(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	pkg, ok := latest.packages[fmt.Sprintf("nezha-agent_%s_%s.zip", goos, goarch)]
-	if !ok {
+	name := fmt.Sprintf("nezha-agent_%s_%s.zip", goos, goarch)
+	pkg := latest.packages[name]
+	if pkg == nil && repo == upstreamRepo && latest.missingChecksum[name] {
+		// A mirror can lag behind GitHub. Only accept its independently
+		// verifiable archive for this exact release and platform.
+		mirror, err := s.latestRelease(ctx, upstreamMirror)
+		if err != nil {
+			return nil, err
+		}
+		if mirror.version == latest.version {
+			pkg = mirror.packages[name]
+		}
+	}
+	if pkg == nil {
 		return nil, fmt.Errorf("release %s of %s has no verifiable build for %q/%q", latest.version, repo, goos, goarch)
 	}
 	return pkg, nil
@@ -182,12 +215,15 @@ func (s *Store) rememberRelease(repo string, found *release, err error) {
 }
 
 func (s *Store) findLatestRelease(ctx context.Context, repo string) (*release, error) {
+	if repo == upstreamMirror {
+		return s.readRelease(ctx, upstreamMirror)
+	}
 	found, err := s.readRelease(ctx, "https://github.com/"+repo)
 	if repo != upstreamRepo {
 		return found, err
 	}
 	if err != nil {
-		mirrored, mirrorErr := s.readRelease(ctx, upstreamMirror)
+		mirrored, mirrorErr := s.latestRelease(ctx, upstreamMirror)
 		if mirrorErr != nil {
 			return nil, errors.Join(err, mirrorErr)
 		}
@@ -208,17 +244,22 @@ func (s *Store) readRelease(ctx context.Context, repository string) (*release, e
 		return nil, fmt.Errorf("latest release of %s is not a stable version", repository)
 	}
 	checksums, err := s.readChecksums(ctx, latest.Assets)
-	if err != nil {
+	if err != nil && repository != "https://github.com/"+upstreamRepo {
 		return nil, fmt.Errorf("read checksums of %s: %w", repository, err)
 	}
 	found := &release{
-		version:  strings.TrimPrefix(semver.Canonical(version), "v"),
-		packages: make(map[string]*Package),
+		version:         strings.TrimPrefix(semver.Canonical(version), "v"),
+		packages:        make(map[string]*Package),
+		missingChecksum: make(map[string]bool),
 	}
 	for _, asset := range latest.Assets {
 		checksum := checksums[asset.Name]
 		// Without a checksum a broken or altered download would go unnoticed.
-		if !isArchive(asset.Name) || checksum == "" || asset.Size <= 0 || asset.Size > maxArchiveSize {
+		if !isArchive(asset.Name) || asset.Size <= 0 || asset.Size > maxArchiveSize {
+			continue
+		}
+		if checksum == "" {
+			found.missingChecksum[asset.Name] = true
 			continue
 		}
 		urls := []string{asset.URL}
@@ -260,7 +301,7 @@ func (s *Store) readChecksums(ctx context.Context, assets []frontend.Asset) (map
 	}
 	response, err := s.server.Open(ctx, listURL)
 	if err != nil {
-		return nil, err
+		return checksums, err
 	}
 	defer response.Body.Close()
 	lines := bufio.NewScanner(io.LimitReader(response.Body, maxChecksums))
