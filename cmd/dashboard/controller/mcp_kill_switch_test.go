@@ -231,7 +231,7 @@ func TestRevalidateTransferEntry_BlocksAfterOwnerCredentialChange(t *testing.T) 
 	cleanup, uid := setupMCPTest(t)
 	defer cleanup()
 
-	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead}, nil)
+	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead, model.ScopeServerWrite}, nil)
 	entry := &transferEntry{
 		UserID:    uid,
 		TokenID:   tok.ID,

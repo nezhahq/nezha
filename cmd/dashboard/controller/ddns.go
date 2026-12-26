@@ -60,6 +60,9 @@ func listDDNS(c *gin.Context) ([]*model.DDNSProfile, error) {
 // @Success 200 {object} model.CommonResponse[uint64]
 // @Router /ddns [post]
 func createDDNS(c *gin.Context) (uint64, error) {
+	if patHasServerWhitelist(c) {
+		return 0, singleton.Localizer.ErrorT("permission denied")
+	}
 	var df model.DDNSForm
 	var p model.DDNSProfile
 
@@ -120,6 +123,9 @@ func createDDNS(c *gin.Context) (uint64, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /ddns/{id} [patch]
 func updateDDNS(c *gin.Context) (any, error) {
+	if patHasServerWhitelist(c) {
+		return nil, singleton.Localizer.ErrorT("permission denied")
+	}
 	idStr := c.Param("id")
 
 	id, err := strconv.ParseUint(idStr, 10, 64)
@@ -212,6 +218,9 @@ func updateDDNS(c *gin.Context) (any, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /batch-delete/ddns [post]
 func batchDeleteDDNS(c *gin.Context) (any, error) {
+	if patHasServerWhitelist(c) {
+		return nil, singleton.Localizer.ErrorT("permission denied")
+	}
 	var ddnsConfigs []uint64
 
 	if err := c.ShouldBindJSON(&ddnsConfigs); err != nil {

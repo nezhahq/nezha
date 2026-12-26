@@ -13,6 +13,18 @@ func beginServerControl(c *gin.Context, serverID uint64) (func(), error) {
 // Capture request identity before sending: a timed-out Send can outlive Gin's
 // request context. Its final admission must not read a recycled *gin.Context.
 func serverTaskAdmission(c *gin.Context, serverID uint64) func() (func(), error) {
+	return serverTaskAdmissionWithCheck(c, serverID, nil)
+}
+
+// A configuration task can wait in the send queue while DDNS is enabled.
+func serverConfigAdmission(c *gin.Context, serverID uint64) func() (func(), error) {
+	if canWriteServerDDNS(c) {
+		return serverTaskAdmission(c, serverID)
+	}
+	return serverTaskAdmissionWithCheck(c, serverID, func(s *model.Server) bool { return !s.EnableDDNS })
+}
+
+func serverTaskAdmissionWithCheck(c *gin.Context, serverID uint64, allowed func(*model.Server) bool) func() (func(), error) {
 	user, ok := c.Get(model.CtxKeyAuthorizedUser)
 	if !ok || !patAllowsServer(c, serverID) {
 		err := singleton.Localizer.ErrorT("permission denied")
@@ -25,7 +37,11 @@ func serverTaskAdmission(c *gin.Context, serverID uint64) func() (func(), error)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		release, _, err := singleton.BeginServerControl(serverID, userID, admin)
+		release, current, err := singleton.BeginServerControl(serverID, userID, admin)
+		if err == nil && allowed != nil && !allowed(current) {
+			release()
+			return nil, singleton.Localizer.ErrorT("permission denied")
+		}
 		return release, err
 	}
 }

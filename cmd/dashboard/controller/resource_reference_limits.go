@@ -91,31 +91,17 @@ func restRequestBodyLimitMiddleware(maxBytes int64) gin.HandlerFunc {
 	}
 }
 
-// existingServerIDs 去重并丢弃不存在的 server。仅用于 allow-set 语义的集合：
-// 不存在的 server 不会被调度，丢弃它们不改变行为。deny-set 语义的集合由
-// denyListOwnedByCaller 严格要求存在，不走这里。
-func existingServerIDs(ids []uint64) []uint64 {
-	ids = model.UniqueIDs(ids)
-	if ids == nil {
-		return nil
+// Check ownership before other form validation so unknown and foreign IDs
+// always follow the same path. An edit can discard a previously stored
+// reference after deletion or transfer. Admins can prune unknown allow-list IDs.
+func keepServerReference(c *gin.Context, id uint64, stored, denyList bool) (bool, error) {
+	if server, ok := singleton.ServerShared.Get(id); ok && server != nil && server.Common.HasPermission(c) {
+		return true, nil
 	}
-	existing := make([]uint64, 0, len(ids))
-	for _, id := range ids {
-		if s, ok := singleton.ServerShared.Get(id); ok && s != nil {
-			existing = append(existing, id)
-		}
+	if stored || (!denyList && callerIsAdmin(c)) {
+		return false, nil
 	}
-	return existing
-}
-
-func existingServerIDSet(set map[uint64]bool) map[uint64]bool {
-	enabled := model.EnabledIDSet(set)
-	for id := range enabled {
-		if s, ok := singleton.ServerShared.Get(id); !ok || s == nil {
-			delete(enabled, id)
-		}
-	}
-	return enabled
+	return false, singleton.Localizer.ErrorT("permission denied")
 }
 
 // existingCronIDs 去重并丢弃不存在的 cron：SendTriggerTasks 本就跳过缺失 ID。
@@ -171,24 +157,37 @@ func normalizeOverrideDDNSDomains(overrides map[uint64][]string, profiles []uint
 	return pruned, nil
 }
 
-func normalizeServiceReferences(m *model.Service) {
-	if m.Cover == model.ServiceCoverIgnoreAll {
-		m.SkipServers = existingServerIDSet(m.SkipServers)
-	} else {
-		// CoverAll 的 deny-set 由 denyListOwnedByCaller 要求每个 ID 存在。
-		m.SkipServers = model.EnabledIDSet(m.SkipServers)
+func normalizeServiceReferences(c *gin.Context, m *model.Service, stored map[uint64]bool) error {
+	m.SkipServers = model.EnabledIDSet(m.SkipServers)
+	for id := range m.SkipServers {
+		keep, err := keepServerReference(c, id, stored[id], m.Cover == model.ServiceCoverAll)
+		if err != nil {
+			return err
+		}
+		if !keep {
+			delete(m.SkipServers, id)
+		}
 	}
 	m.FailTriggerTasks = existingCronIDs(m.FailTriggerTasks)
 	m.RecoverTriggerTasks = existingCronIDs(m.RecoverTriggerTasks)
+	return nil
 }
 
-func normalizeAlertRuleReferences(r *model.AlertRule) error {
+func normalizeAlertRuleReferences(c *gin.Context, r *model.AlertRule) error {
 	if len(r.Rules) > maxRulesPerAlertRule {
 		return singleton.Localizer.ErrorT("too many rules, at most %d", maxRulesPerAlertRule)
 	}
 	for _, rule := range r.Rules {
 		if rule != nil && rule.Ignore != nil {
-			rule.Ignore = existingServerIDSet(rule.Ignore)
+			// Drop foreign and missing IDs alike. A CoverAll exclusion can
+			// legitimately name an owned server outside the PAT whitelist.
+			rule.Ignore = model.EnabledIDSet(rule.Ignore)
+			for id := range rule.Ignore {
+				server, ok := singleton.ServerShared.Get(id)
+				if !ok || server == nil || !server.Common.HasPermission(c) {
+					delete(rule.Ignore, id)
+				}
+			}
 		}
 	}
 	r.FailTriggerTasks = existingCronIDs(r.FailTriggerTasks)
@@ -196,10 +195,21 @@ func normalizeAlertRuleReferences(r *model.AlertRule) error {
 	return nil
 }
 
-func normalizeCronServers(cover uint8, servers []uint64) []uint64 {
-	if cover == model.CronCoverAll {
-		// deny-set：存在性由 checkCronServerListPermission 严格校验。
-		return model.UniqueIDs(servers)
+func normalizeCronServers(c *gin.Context, form *model.CronForm, stored []uint64) error {
+	previous := make(map[uint64]bool, len(stored))
+	for _, id := range stored {
+		previous[id] = true
 	}
-	return existingServerIDs(servers)
+	unique := model.UniqueIDs(form.Servers)
+	form.Servers = unique[:0]
+	for _, id := range unique {
+		keep, err := keepServerReference(c, id, previous[id], form.Cover == model.CronCoverAll)
+		if err != nil {
+			return err
+		}
+		if keep {
+			form.Servers = append(form.Servers, id)
+		}
+	}
+	return nil
 }

@@ -25,13 +25,17 @@ func insertTriggerCronForReferenceLimitTest(t *testing.T, id uint64) {
 	singleton.CronShared.Update(cr)
 }
 
-func TestReferenceLimits_ServiceSkipServersDropsFalseAndMissingEntries(t *testing.T) {
+func TestReferenceLimits_ServiceSkipServersDropsFalseAndRejectsMissingEntries(t *testing.T) {
 	setupCoverPATFixture(t)
 	skip := map[uint64]bool{1: true, 424242: true}
 	for i := uint64(1000); i < 51000; i++ {
 		skip[i] = false
 	}
 	c := ctxAsMemberWithBody(100, model.ServiceForm{Name: "svc", Target: "example.invalid:443", Type: model.TaskTypeTCPPing, Cover: model.ServiceCoverIgnoreAll, SkipServers: skip, Duration: 30})
+	_, err := createService(c)
+	require.EqualError(t, err, "permission denied")
+	delete(skip, 424242)
+	c = ctxAsMemberWithBody(100, model.ServiceForm{Name: "svc", Target: "example.invalid:443", Type: model.TaskTypeTCPPing, Cover: model.ServiceCoverIgnoreAll, SkipServers: skip, Duration: 30})
 	id, err := createService(c)
 	require.NoError(t, err)
 
@@ -158,14 +162,17 @@ func TestReferenceLimits_DDNSDomainsDeduplicatedAndBounded(t *testing.T) {
 	require.ErrorContains(t, err, "too many domains")
 }
 
-func TestReferenceLimits_CronAllowListDeduplicatedAndMissingDropped(t *testing.T) {
+func TestReferenceLimits_CronAllowListDeduplicatedAndMissingRefused(t *testing.T) {
 	setupCoverPATFixture(t)
 	servers := []uint64{2, 1}
 	for i := 0; i < 50000; i++ {
-		servers = append(servers, 1, 2, uint64(900000+i))
+		servers = append(servers, 1, 2)
 	}
-	c := ctxAsMemberWithBody(100, model.CronForm{Name: "c", TaskType: model.CronTypeCronTask, Scheduler: "0 0 * * * *", Command: "echo", Cover: model.CronCoverIgnoreAll, Servers: servers})
-	id, err := createCron(c)
+	form := model.CronForm{Name: "c", TaskType: model.CronTypeCronTask, Scheduler: "0 0 * * * *", Command: "echo", Cover: model.CronCoverIgnoreAll, Servers: append(servers, 900000)}
+	_, err := createCron(ctxAsMemberWithBody(100, form))
+	require.EqualError(t, err, "permission denied")
+	form.Servers = servers
+	id, err := createCron(ctxAsMemberWithBody(100, form))
 	require.NoError(t, err)
 
 	var row model.Cron

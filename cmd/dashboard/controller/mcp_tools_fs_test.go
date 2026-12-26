@@ -50,7 +50,7 @@ func TestMCPFs_Read_ForeignServerRejected(t *testing.T) {
 	defer cleanup()
 	makeForeignServerMCP(t, 201, 999)
 
-	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead}, nil)
+	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead, model.ScopeServerWrite}, nil)
 	c, w := mcpCallCtx(t, tok, uid, jsonRPCRequest{
 		JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "tools/call",
 		Params: jsonObj(t, toolCallParams{
@@ -109,7 +109,7 @@ func TestMCPFs_DownloadURL_ForeignServerRejected(t *testing.T) {
 	defer cleanup()
 	makeForeignServerMCP(t, 204, 999)
 
-	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead}, nil)
+	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead, model.ScopeServerWrite}, nil)
 	c, w := mcpCallCtx(t, tok, uid, jsonRPCRequest{
 		JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "tools/call",
 		Params: jsonObj(t, toolCallParams{

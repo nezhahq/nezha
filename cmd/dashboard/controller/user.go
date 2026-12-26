@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"math"
 	"slices"
 	"strconv"
 
@@ -93,24 +94,12 @@ func updateProfile(c *gin.Context) (any, error) {
 		user.Username = pf.NewUsername
 	}
 	user.RejectPassword = pf.RejectPassword
-	user.TokenVersion += 1
-	if err := singleton.DB.Save(&user).Error; err != nil {
+	previousVersion := user.TokenVersion
+	user.TokenVersion++
+	if err := singleton.UpdateUserProfile(&user, previousVersion); err != nil {
 		return nil, newGormError("%v", err)
 	}
-
-	singleton.OnUserUpdate(&user)
-	if err := singleton.RevokeJWTSessionsByUser(user.ID); err != nil {
-		return nil, newGormError("%v", err)
-	}
-	// The version bump already rejects this user's API tokens and MCP OAuth
-	// grants on their next request; also drop the streams they still hold open.
-	var tokenIDs []uint64
-	if err := singleton.DB.Model(&model.APIToken{}).Where("user_id = ?", user.ID).Pluck("id", &tokenIDs).Error; err != nil {
-		return nil, newGormError("%v", err)
-	}
-	for _, id := range tokenIDs {
-		patConnectionRegistryShared.revokeToken(id)
-	}
+	streamConnections.revokeUsers([]uint64{user.ID}, previousVersion)
 	return nil, nil
 }
 
@@ -201,8 +190,12 @@ func batchDeleteUser(c *gin.Context) (any, error) {
 		return nil, singleton.Localizer.ErrorT("can't delete yourself")
 	}
 
-	err := singleton.OnUserDelete(ids, newGormError)
-	return nil, err
+	deleted, err := singleton.DeleteUsers(ids, newGormError)
+	if err != nil {
+		return nil, err
+	}
+	streamConnections.revokeUsers(deleted, math.MaxUint64)
+	return nil, nil
 }
 
 // List online users
@@ -272,8 +265,11 @@ func batchBlockOnlineUser(c *gin.Context) (any, error) {
 		return nil, err
 	}
 
-	if err := singleton.BlockByIPs(utils.Unique(list)); err != nil {
-		return nil, newGormError("%v", err)
+	for _, ip := range utils.Unique(list) {
+		if err := singleton.BlockByIPs([]string{ip}); err != nil {
+			return nil, newGormError("%v", err)
+		}
+		streamConnections.closeBlockedIP(ip)
 	}
 
 	return nil, nil

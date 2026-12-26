@@ -336,6 +336,7 @@ func logout(c *gin.Context) (any, error) {
 		if err := singleton.RevokeJWTSession(keyID); err != nil {
 			return nil, newGormError("%v", err)
 		}
+		streamConnections.revokeCredential(streamCredential{sessionID: keyID})
 	}
 	clearSessionCookie(c)
 	return nil, nil

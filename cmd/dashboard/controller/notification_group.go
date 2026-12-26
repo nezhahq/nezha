@@ -66,6 +66,9 @@ func listNotificationGroup(c *gin.Context) ([]*model.NotificationGroupResponseIt
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /notification-group [post]
 func createNotificationGroup(c *gin.Context) (uint64, error) {
+	if patHasServerWhitelist(c) {
+		return 0, singleton.Localizer.ErrorT("permission denied")
+	}
 	var ngf model.NotificationGroupForm
 	if err := c.ShouldBindJSON(&ngf); err != nil {
 		return 0, err
@@ -131,6 +134,9 @@ func createNotificationGroup(c *gin.Context) (uint64, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /notification-group/{id} [patch]
 func updateNotificationGroup(c *gin.Context) (any, error) {
+	if patHasServerWhitelist(c) {
+		return nil, singleton.Localizer.ErrorT("permission denied")
+	}
 	idStr := c.Param("id")
 
 	id, err := strconv.ParseUint(idStr, 10, 64)
@@ -213,6 +219,9 @@ func updateNotificationGroup(c *gin.Context) (any, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /batch-delete/notification-group [post]
 func batchDeleteNotificationGroup(c *gin.Context) (any, error) {
+	if patHasServerWhitelist(c) {
+		return nil, singleton.Localizer.ErrorT("permission denied")
+	}
 	var ngn []uint64
 	if err := c.ShouldBindJSON(&ngn); err != nil {
 		return nil, err
@@ -249,7 +258,7 @@ func batchDeleteNotificationGroup(c *gin.Context) (any, error) {
 	})
 
 	if err != nil {
-		return nil, newGormError("%v", err)
+		return nil, batchDeleteError(err)
 	}
 
 	singleton.NotificationShared.DeleteGroup(deleted)

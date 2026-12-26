@@ -145,6 +145,129 @@ func TestUpdateServerPublishesEdit(t *testing.T) {
 	require.Equal(t, "renamed", row.Name)
 }
 
+func TestUpdateServerPublishesLatestCommittedEdit(t *testing.T) {
+	for _, test := range []struct {
+		name                              string
+		firstWritesDDNS, secondWritesDDNS bool
+	}{
+		{"two renames", false, false},
+		{"rename then binding", false, true},
+		{"binding then rename", true, false},
+		{"two bindings", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupServerDDNSReferenceTest(t)
+			first := model.ServerForm{Name: "first", DisplayIndex: 5, Note: "initial", HideForGuest: true}
+			if test.firstWritesDDNS {
+				first.EnableDDNS = true
+				first.DDNSProfiles = []uint64{7}
+			}
+			second := model.ServerForm{Name: "second", EnableDDNS: first.EnableDDNS, DDNSProfiles: first.DDNSProfiles}
+			if test.secondWritesDDNS {
+				second.EnableDDNS = true
+				second.DDNSProfiles = []uint64{8}
+				second.OverrideDDNSDomains = map[uint64][]string{8: {"latest.example"}}
+			}
+			edit := func(form model.ServerForm, writeDDNS bool) {
+				if writeDDNS {
+					require.NoError(t, updateServerAsMember(t, form))
+					return
+				}
+				_, err := updateServer(serverDDNSRequest(t, nil, form))
+				require.NoError(t, err)
+			}
+			// Both writes commit in order, but the first handler resumes last.
+			var secondPublished *model.Server
+			onNextServerSave(t, false, func() {
+				edit(second, test.secondWritesDDNS)
+				secondPublished, _ = singleton.ServerShared.Get(1)
+			})
+			edit(first, test.firstWritesDDNS)
+
+			var stored model.Server
+			require.NoError(t, singleton.DB.First(&stored, 1).Error)
+			current, ok := singleton.ServerShared.Get(1)
+			require.True(t, ok)
+			require.NotNil(t, secondPublished)
+			if test.secondWritesDDNS {
+				require.True(t, current.SameDDNSBinding(secondPublished), "the newer DDNS worker must stay valid")
+			}
+			listed, err := listServer(ctxAsMemberWithBody(100, nil))
+			require.NoError(t, err)
+			var visible *model.Server
+			for _, server := range listed {
+				if server.ID == stored.ID {
+					visible = server
+				}
+			}
+			require.NotNil(t, visible)
+			for _, server := range []*model.Server{&stored, current, visible} {
+				require.Equal(t, second.Name, server.Name)
+				require.Zero(t, server.DisplayIndex)
+				require.Empty(t, server.Note)
+				require.False(t, server.HideForGuest)
+				require.Equal(t, second.EnableDDNS, server.EnableDDNS)
+				require.ElementsMatch(t, second.DDNSProfiles, server.DDNSProfiles)
+				require.Len(t, server.OverrideDDNSDomains, len(second.OverrideDDNSDomains))
+				for id, domains := range second.OverrideDDNSDomains {
+					require.Equal(t, domains, server.OverrideDDNSDomains[id])
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateServerCanRetryAfterReloadFailure(t *testing.T) {
+	setupServerEditDeleteFixture(t)
+	seedServer(t, 1, 100)
+	original, _ := singleton.ServerShared.Get(1)
+	failReload := false
+	onNextServerSave(t, false, func() { failReload = true })
+	require.NoError(t, singleton.DB.Callback().Query().Before("gorm:query").Register("test:fail_server_reload", func(tx *gorm.DB) {
+		if failReload && tx.Statement.Table == "servers" {
+			failReload = false
+			tx.AddError(gorm.ErrInvalidDB)
+		}
+	}))
+
+	form := model.ServerForm{Name: "renamed"}
+	err := updateServerAsMember(t, form)
+	require.ErrorAs(t, err, new(*gormError))
+	require.EqualError(t, err, gorm.ErrInvalidDB.Error())
+	var stored model.Server
+	require.NoError(t, singleton.DB.First(&stored, 1).Error)
+	require.Equal(t, form.Name, stored.Name)
+	current, _ := singleton.ServerShared.Get(1)
+	require.Same(t, original, current, "a failed reload must not publish a partial server")
+
+	require.NoError(t, updateServerAsMember(t, form))
+	current, _ = singleton.ServerShared.Get(1)
+	require.Equal(t, stored.Name, current.Name)
+	require.Equal(t, original.RuntimeHandle(), current.RuntimeHandle())
+	listed, err := listServer(ctxAsMemberWithBody(100, nil))
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, stored.Name, listed[0].Name)
+}
+
+func TestUpdateServerRenameDoesNotWaitForAgentSend(t *testing.T) {
+	setupServerEditDeleteFixture(t)
+	seedServer(t, 1, 100)
+	release, _, err := singleton.BeginServerControl(1, 100, false)
+	require.NoError(t, err)
+	edited := make(chan commonResponseShape, 1)
+	go func() { edited <- editServerAsMember(1) }()
+	select {
+	case response := <-edited:
+		release()
+		require.True(t, response.Success, response.Error)
+	case <-time.After(2 * time.Second):
+		release()
+		<-edited
+		t.Fatal("an in-flight agent task blocked the rename")
+	}
+}
+
 func TestUpdateServerDoesNotRestoreServerDeletedBeforeSave(t *testing.T) {
 	setupServerEditDeleteFixture(t)
 	seedServer(t, 1, 100)

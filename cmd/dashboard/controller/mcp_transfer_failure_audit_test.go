@@ -42,7 +42,7 @@ func newTransferRouter(t *testing.T) *gin.Engine {
 func TestTransferDownload_AuditsTokenExpired(t *testing.T) {
 	cleanup, uid := setupMCPTest(t)
 	defer cleanup()
-	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead}, nil)
+	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead, model.ScopeServerWrite}, nil)
 	r := newTransferRouter(t)
 
 	url, err := mintTransferToken(transferEntry{
@@ -68,7 +68,7 @@ func TestTransferDownload_AuditsTokenExpired(t *testing.T) {
 func TestTransferDownload_RejectsWithoutAuditWhenMCPDisabled(t *testing.T) {
 	cleanup, uid := setupMCPTest(t)
 	defer cleanup()
-	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead}, nil)
+	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead, model.ScopeServerWrite}, nil)
 	r := newTransferRouter(t)
 
 	url, err := mintTransferToken(transferEntry{
@@ -153,7 +153,7 @@ func TestTransferUpload_RejectsWithoutAuditWhenMCPDisabled(t *testing.T) {
 func TestTransferRefusedGenuineURLIsAuditedForItsToken(t *testing.T) {
 	cleanup, uid := setupMCPTest(t)
 	defer cleanup()
-	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead}, nil)
+	tok, _ := mkToken(t, uid, []string{model.ScopeServerRead, model.ScopeServerWrite}, nil)
 	r := newTransferRouter(t)
 
 	refuse := func(expiresAt time.Time, method, route, wantBody string) {

@@ -116,6 +116,11 @@ func restScopeAllOf(scopes ...string) gin.HandlerFunc {
 // 个维护者把它当成普通 read scope 还原成 ScopeServerRead 重新打开提权链。
 func serverConfigSensitiveScope() string { return model.ScopeServerWrite }
 
+// An arbitrary file can contain agent credentials, regardless of its path.
+func fileContentScopes() []string {
+	return []string{model.ScopeServerRead, serverConfigSensitiveScope()}
+}
+
 // restPATForbiddenMiddleware 在「自我管理」类端点上显式拒绝 PAT。
 //
 // 这些端点（profile / api-tokens / oauth2 绑定 / refresh-token）一旦允许 PAT

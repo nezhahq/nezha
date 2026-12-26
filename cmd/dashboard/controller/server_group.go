@@ -273,7 +273,7 @@ func batchDeleteServerGroup(c *gin.Context) (any, error) {
 	})
 
 	if err != nil {
-		return nil, newGormError("%v", err)
+		return nil, batchDeleteError(err)
 	}
 
 	singleton.InvalidateServiceGroups()

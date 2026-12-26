@@ -205,7 +205,7 @@ func batchDeleteNAT(c *gin.Context) (any, error) {
 		return tx.Unscoped().Delete(&model.NAT{}, "id in (?)", deleted).Error
 	})
 	if err != nil {
-		return nil, newGormError("%v", err)
+		return nil, batchDeleteError(err)
 	}
 
 	singleton.NATShared.Delete(deleted)

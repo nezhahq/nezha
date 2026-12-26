@@ -46,10 +46,3 @@ func RevokeJWTSession(keyID string) error {
 		Where("key_id = ? AND revoked_at IS NULL", keyID).
 		Update("revoked_at", &now).Error
 }
-
-func RevokeJWTSessionsByUser(userID uint64) error {
-	now := time.Now()
-	return DB.Model(&model.JWTSession{}).
-		Where("user_id = ? AND revoked_at IS NULL", userID).
-		Update("revoked_at", &now).Error
-}

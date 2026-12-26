@@ -12,6 +12,7 @@ import (
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/ddns"
 	"github.com/nezhahq/nezha/pkg/utils"
+	"gorm.io/gorm"
 )
 
 type ServerClass struct {
@@ -20,6 +21,10 @@ type ServerClass struct {
 	// lifecycleMu serializes changes to the authoritative server entries with
 	// synchronous ServiceSentinel report processing.
 	lifecycleMu sync.RWMutex
+
+	// Serialize each server's reload with edits and owner changes. Keep DB
+	// reads outside lifecycleMu and independent of in-flight agent sends.
+	editLocks [256]sync.Mutex
 
 	uuidToID map[string]uint64
 
@@ -181,13 +186,42 @@ func (c *ServerClass) unlockLifecycleWrite() {
 	c.lifecycleMu.Unlock()
 }
 
-// Update registers a new server. An edit of a registered server goes through
-// Replace.
+// Update registers a new server. Edits go through PublishSavedEdit.
 func (c *ServerClass) Update(s *model.Server, uuid string) {
 	c.lockLifecycleWrite()
 	defer c.unlockLifecycleWrite()
 
-	c.publish(s, uuid)
+	c.publish(s, uuid, true)
+}
+
+func (c *ServerClass) lockEdit(id uint64) func() {
+	lock := &c.editLocks[id%uint64(len(c.editLocks))]
+	lock.Lock()
+	return lock.Unlock
+}
+
+// PublishSavedEdit reloads the current row, including its owner, because
+// handlers can resume in a different order than their UPDATEs committed.
+func (c *ServerClass) PublishSavedEdit(edit *model.Server, writeDDNS bool) error {
+	release := c.lockEdit(edit.ID)
+	defer release()
+
+	var latest model.Server
+	if err := DB.First(&latest, edit.ID).Error; err != nil {
+		return err
+	}
+	// Only the writer of the current binding may start its DNS update. A later
+	// rename can change the metadata without superseding that writer.
+	publish := c.ReplaceMetadata
+	if writeDDNS && latest.EnableDDNS == edit.EnableDDNS &&
+		latest.DDNSProfilesRaw == edit.DDNSProfilesRaw &&
+		latest.OverrideDDNSDomainsRaw == edit.OverrideDDNSDomainsRaw {
+		publish = c.Replace
+	}
+	if !publish(&latest) {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // Replace publishes s, an edited copy of a registered server, in place of the
@@ -196,6 +230,15 @@ func (c *ServerClass) Update(s *model.Server, uuid string) {
 // server is no longer registered it reports false and changes nothing, rather
 // than bring the deleted server back.
 func (c *ServerClass) Replace(s *model.Server) bool {
+	return c.replace(s, true)
+}
+
+// ReplaceMetadata keeps the current DNS bindings and never starts a DNS update.
+func (c *ServerClass) ReplaceMetadata(s *model.Server) bool {
+	return c.replace(s, false)
+}
+
+func (c *ServerClass) replace(s *model.Server, writeDDNS bool) bool {
 	c.lockLifecycleWrite()
 	defer c.unlockLifecycleWrite()
 
@@ -203,13 +246,16 @@ func (c *ServerClass) Replace(s *model.Server) bool {
 	if !ok || current == nil {
 		return false
 	}
+	if !writeDDNS {
+		s.InheritDDNS(current)
+	}
 	s.CopyFromRunningServer(current)
-	c.publish(s, "")
+	c.publish(s, "", writeDDNS)
 	return true
 }
 
 // publish must be called with the lifecycle lock held for writing.
-func (c *ServerClass) publish(s *model.Server, uuid string) {
+func (c *ServerClass) publish(s *model.Server, uuid string, writeDDNS bool) {
 	c.listMu.Lock()
 
 	c.list[s.ID] = s
@@ -219,7 +265,7 @@ func (c *ServerClass) publish(s *model.Server, uuid string) {
 
 	c.listMu.Unlock()
 
-	if s.EnableDDNS {
+	if writeDDNS && s.EnableDDNS {
 		if err := c.UpdateDDNS(s, nil); err != nil {
 			log.Printf("NEZHA>> Failed to update DDNS for server %d: %v", s.ID, err)
 		}
@@ -256,6 +302,8 @@ func (c *ServerClass) Delete(idList []uint64) {
 // setUserID updates in-memory ownership under the server lifecycle lock so a
 // transfer cannot change authorization during synchronous report processing.
 func (c *ServerClass) setUserID(id, userID uint64) {
+	release := c.lockEdit(id)
+	defer release()
 	c.lockLifecycleWrite()
 	defer c.unlockLifecycleWrite()
 
@@ -310,16 +358,15 @@ func (c *ServerClass) UpdateDDNS(server *model.Server, ip *model.IP) error {
 	return nil
 }
 
-// ddnsUpdateInForce reports whether an update started for server with profile
-// may still proceed: both are still the registered objects (neither deleted
-// nor replaced by an edit; a server edit starts its own update) and the
-// profile still belongs to the server's current owner.
+// Metadata edits preserve the DDNS revision. Always check the current
+// server owner since a transfer may have happened after such an edit.
 func (c *ServerClass) ddnsUpdateInForce(server *model.Server, profile *model.DDNSProfile) bool {
-	if current, ok := c.Get(server.ID); !ok || current != server {
+	current, ok := c.Get(server.ID)
+	if !ok || current == nil || !current.EnableDDNS || !current.SameDDNSBinding(server) {
 		return false
 	}
-	current, ok := DDNSShared.Get(profile.ID)
-	return ok && current == profile && profile.GetUserID() == server.GetUserID()
+	active, ok := DDNSShared.Get(profile.ID)
+	return ok && active == profile && profile.GetUserID() == current.GetUserID()
 }
 
 func (c *ServerClass) sortList() {

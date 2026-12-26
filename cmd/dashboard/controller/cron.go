@@ -56,8 +56,6 @@ func createCron(c *gin.Context) (uint64, error) {
 	if err := c.ShouldBindJSON(&cf); err != nil {
 		return 0, err
 	}
-	// 见 resource_reference_limits.go（GHSA-8fgr-wx8p-v6q7）。
-	cf.Servers = normalizeCronServers(cf.Cover, cf.Servers)
 	if err := model.ValidateCronCommand(cf.Command); err != nil {
 		return 0, err
 	}
@@ -66,6 +64,9 @@ func createCron(c *gin.Context) (uint64, error) {
 		return 0, singleton.Localizer.ErrorT("permission denied")
 	}
 
+	if err := normalizeCronServers(c, &cf, nil); err != nil {
+		return 0, err
+	}
 	if err := checkCronServerListPermission(c, cf.Cover, cf.Servers, getUid(c)); err != nil {
 		return 0, err
 	}
@@ -150,8 +151,6 @@ func updateCron(c *gin.Context) (any, error) {
 	if err := c.ShouldBindJSON(&cf); err != nil {
 		return 0, err
 	}
-	// 见 resource_reference_limits.go（GHSA-8fgr-wx8p-v6q7）。
-	cf.Servers = normalizeCronServers(cf.Cover, cf.Servers)
 	if err := model.ValidateCronCommand(cf.Command); err != nil {
 		return nil, err
 	}
@@ -169,6 +168,9 @@ func updateCron(c *gin.Context) (any, error) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 
+	if err := normalizeCronServers(c, &cf, cr.Servers); err != nil {
+		return nil, err
+	}
 	if err := checkCronServerListPermission(c, cf.Cover, cf.Servers, cr.GetUserID()); err != nil {
 		return nil, err
 	}
@@ -305,7 +307,7 @@ func batchDeleteCron(c *gin.Context) (any, error) {
 		return tx.Unscoped().Delete(&model.Cron{}, "id in (?)", deleted).Error
 	})
 	if err != nil {
-		return nil, newGormError("%v", err)
+		return nil, batchDeleteError(err)
 	}
 
 	singleton.CronShared.Delete(deleted)

@@ -8,7 +8,7 @@
 //     （initialize / tools/list / tools/call），自实现可控、零额外依赖。
 //   - 双层鉴权：闸 1（用户对 server 的所有权）由各 tool handler 调
 //     singleton.ServerShared.Get + Server.HasPermission；闸 2（PAT scope）由
-//     mcpTool.RequiredScope 在 dispatch 之前过滤。
+//     mcpTool.RequiredScopes 在 dispatch 之前过滤。
 package controller
 
 import (
@@ -139,12 +139,12 @@ type mcpToolHandler func(c *gin.Context, params json.RawMessage) (any, error)
 
 // mcpTool 是注册表里的单元：声明 + scope 要求 + 处理函数。
 type mcpTool struct {
-	Name          string
-	Description   string
-	InputSchema   map[string]any
-	OutputSchema  map[string]any // 可选；声明 structuredContent 形状，供严格客户端校验
-	RequiredScope string         // 闸 2 入口；空字符串 = 任意 PAT 都能调（如 meta.whoami）
-	Handler       mcpToolHandler
+	Name           string
+	Description    string
+	InputSchema    map[string]any
+	OutputSchema   map[string]any // 可选；声明 structuredContent 形状，供严格客户端校验
+	RequiredScopes []string       // Require every listed scope. An empty list accepts any PAT.
+	Handler        mcpToolHandler
 }
 
 var (
@@ -388,10 +388,12 @@ func handleToolsCall(c *gin.Context, req *jsonRPCRequest, tok *model.APIToken) {
 		})
 	}
 
-	if tool.RequiredScope != "" && !tok.HasScope(tool.RequiredScope) {
-		finish(model.MCPOutcomeScopeDenied, model.MCPOutcomeScopeDenied,
-			"missing required scope: "+tool.RequiredScope, nil)
-		return
+	for _, scope := range tool.RequiredScopes {
+		if !tok.HasScope(scope) {
+			finish(model.MCPOutcomeScopeDenied, model.MCPOutcomeScopeDenied,
+				"missing required scope: "+scope, nil)
+			return
+		}
 	}
 
 	// 让 PAT 吊销能立即中断进行中的 tools/call（如 server.exec 最长 ~305s）：
@@ -400,7 +402,7 @@ func handleToolsCall(c *gin.Context, req *jsonRPCRequest, tok *model.APIToken) {
 	if c.Request != nil {
 		callCtx, cancel := context.WithCancel(c.Request.Context())
 		defer cancel()
-		deregister := registerPATConnection(c, cancel)
+		deregister := registerStreamConnection(c, cancel)
 		defer deregister()
 		c.Request = c.Request.WithContext(callCtx)
 	}

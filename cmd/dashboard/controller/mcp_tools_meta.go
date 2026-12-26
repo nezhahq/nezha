@@ -39,8 +39,7 @@ func init() {
 			},
 			"required": []string{"user_id", "is_admin", "token_id", "scopes"},
 		},
-		RequiredScope: "",
-		Handler:       handleMetaWhoami,
+		Handler: handleMetaWhoami,
 	})
 }
 

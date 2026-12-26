@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -41,6 +42,12 @@ func listServer(c *gin.Context) ([]*model.Server, error) {
 	return ssl, nil
 }
 
+// Enabling a binding can write DNS records even without a domain override.
+func canWriteServerDDNS(c *gin.Context) bool {
+	tok := APITokenFromContext(c)
+	return tok == nil || tok.HasScope(model.ScopeDDNSWrite)
+}
+
 // Edit server
 // @Summary Edit server
 // @Security BearerAuth
@@ -72,10 +79,6 @@ func updateServer(c *gin.Context) (any, error) {
 	}
 	sf.OverrideDDNSDomains = overrideDomains
 
-	if !singleton.DDNSShared.CheckPermission(c, slices.Values(sf.DDNSProfiles)) {
-		return nil, singleton.Localizer.ErrorT("permission denied")
-	}
-
 	var s model.Server
 	// For members, unknown and foreign IDs share one response so server IDs
 	// cannot be enumerated across tenants. Administrators see every server.
@@ -89,44 +92,55 @@ func updateServer(c *gin.Context) (any, error) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 
+	writeDDNS := canWriteServerDDNS(c)
+	if !writeDDNS {
+		if s.EnableDDNS != sf.EnableDDNS || !slices.Equal(s.DDNSProfiles, sf.DDNSProfiles) ||
+			!maps.EqualFunc(s.OverrideDDNSDomains, sf.OverrideDDNSDomains, slices.Equal[[]string]) {
+			return nil, singleton.Localizer.ErrorT("permission denied")
+		}
+	} else if !singleton.DDNSShared.CheckPermission(c, slices.Values(sf.DDNSProfiles)) {
+		return nil, singleton.Localizer.ErrorT("permission denied")
+	}
+
 	s.Name = sf.Name
 	s.DisplayIndex = sf.DisplayIndex
 	s.Note = sf.Note
 	s.PublicNote = sf.PublicNote
 	s.HideForGuest = sf.HideForGuest
-	s.EnableDDNS = sf.EnableDDNS
-	s.DDNSProfiles = sf.DDNSProfiles
-	s.OverrideDDNSDomains = sf.OverrideDDNSDomains
+	columns := []string{"Name", "DisplayIndex", "Note", "PublicNote", "HideForGuest", "UpdatedAt"}
+	if writeDDNS {
+		columns = append(columns, "EnableDDNS", "DDNSProfilesRaw", "OverrideDDNSDomainsRaw")
+		s.EnableDDNS = sf.EnableDDNS
+		s.DDNSProfiles = sf.DDNSProfiles
+		s.OverrideDDNSDomains = sf.OverrideDDNSDomains
 
-	ddnsProfilesRaw, err := json.Marshal(s.DDNSProfiles)
-	if err != nil {
-		return nil, err
+		ddnsProfilesRaw, err := json.Marshal(s.DDNSProfiles)
+		if err != nil {
+			return nil, err
+		}
+		s.DDNSProfilesRaw = string(ddnsProfilesRaw)
+
+		overrideDomainsRaw, err := json.Marshal(sf.OverrideDDNSDomains)
+		if err != nil {
+			return nil, err
+		}
+		s.OverrideDDNSDomainsRaw = string(overrideDomainsRaw)
 	}
-	s.DDNSProfilesRaw = string(ddnsProfilesRaw)
 
-	overrideDomainsRaw, err := json.Marshal(sf.OverrideDDNSDomains)
-	if err != nil {
-		return nil, err
-	}
-	s.OverrideDDNSDomainsRaw = string(overrideDomainsRaw)
-
-	// The server may have been deleted since First. A plain Save would insert
-	// the row again when its UPDATE matches nothing; with a Select it does not.
-	// 归属不属于这个表单，不能跟着整行写回：上面读出这一行之后，转移的取消或超时
-	// 可能已经把 user_id 改回了来源用户，整行回写会用读到的旧值把它盖掉，服务器
-	// 就此归了目标用户且没有任何待确认状态。
-	saved := singleton.DB.Select("*").Omit("user_id").Save(&s)
+	// Only update form fields. A concurrent transfer may have changed user_id,
+	// and a deleted server must never be inserted again.
+	saved := singleton.DB.Select(columns).Updates(&s)
 	if saved.Error != nil {
 		return nil, newGormError("%v", saved.Error)
 	}
-	if saved.RowsAffected != 0 {
-		// 内存里的记录要用库里当前的归属，理由同上。
-		if err := singleton.DB.Model(&model.Server{}).Where("id = ?", s.ID).Pluck("user_id", &s.UserID).Error; err != nil {
-			return nil, newGormError("%v", err)
-		}
-	}
-	if saved.RowsAffected == 0 || !singleton.ServerShared.Replace(&s) {
+	if saved.RowsAffected == 0 {
 		return nil, singleton.Localizer.ErrorT("server id %d does not exist", id)
+	}
+	if err := singleton.ServerShared.PublishSavedEdit(&s, writeDDNS); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, singleton.Localizer.ErrorT("server id %d does not exist", id)
+		}
+		return nil, newGormError("%v", err)
 	}
 
 	return nil, nil
@@ -167,13 +181,6 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 		if deleted, err = deletableRowIDs(tx, c, &model.Server{}, servers); err != nil {
 			return err
 		}
-		// For members it is all or nothing: an unknown ID is refused like a
-		// foreign one (the registry check above skips both), so the answer
-		// does not reveal which server IDs exist. Administrators see every
-		// server, so unknown IDs are skipped for them as before.
-		if !callerIsAdmin(c) && len(deleted) != len(slices.Compact(slices.Sorted(slices.Values(servers)))) {
-			return errBatchDeleteForeignServer
-		}
 		if len(deleted) == 0 {
 			return nil
 		}
@@ -186,11 +193,8 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 		return nil
 	})
 
-	if errors.Is(err, errBatchDeleteForeignServer) {
-		return nil, singleton.Localizer.ErrorT("permission denied")
-	}
 	if err != nil {
-		return nil, newGormError("%v", err)
+		return nil, batchDeleteError(err)
 	}
 
 	singleton.AlertsLock.Lock()
@@ -381,6 +385,10 @@ func setServerConfig(c *gin.Context) (*model.ServerTaskResponse, error) {
 		if !ok || !s.HasPermission(c) || !patAllowsServer(c, sid) {
 			return nil, singleton.Localizer.ErrorT("permission denied")
 		}
+		// The agent configuration controls the address reported to DDNS.
+		if s.EnableDDNS && !canWriteServerDDNS(c) {
+			return nil, singleton.Localizer.ErrorT("permission denied")
+		}
 		if s.GetTaskStream() == nil {
 			resp.Offline = append(resp.Offline, s.ID)
 			continue
@@ -411,7 +419,7 @@ func setServerConfig(c *gin.Context) (*model.ServerTaskResponse, error) {
 				}
 				// The transport can still be sending after its deadline returns.
 				// Keep ownership admission with the actual Send, not the HTTP call.
-				sendErr := s.SendTaskGuarded(task, serverTaskAdmission(c, s.ID))
+				sendErr := s.SendTaskGuarded(task, serverConfigAdmission(c, s.ID))
 				if err := sendErr; err != nil {
 					respMu.Lock()
 					if errors.Is(err, model.ErrTaskStreamOffline) {

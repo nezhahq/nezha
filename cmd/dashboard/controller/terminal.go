@@ -129,9 +129,9 @@ func terminalStream(c *gin.Context) (any, error) {
 	})
 	stopPing := startWebsocketPingTicker(c.Request.Context(), time.Second*10, pingTransport)
 
-	deregisterPAT := registerPATConnection(c, func() { _ = pingTransport.Close() })
-	defer deregisterPAT()
-	// Join the ping worker before PAT and WebSocket cleanup can close its writer.
+	deregisterStream := registerStreamConnection(c, func() { _ = pingTransport.Close() })
+	defer deregisterStream()
+	// Join the ping worker before stream and WebSocket cleanup can close its writer.
 	defer stopPing()
 
 	if err = rpc.NezhaHandlerSingleton.UserConnected(streamId, conn); err != nil {

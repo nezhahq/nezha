@@ -343,7 +343,7 @@ func TestDashboardUpdateStopsWhenTokenIsRevoked(t *testing.T) {
 	token := &model.APIToken{ID: 990_001, UserID: 100}
 	response, _ := runDashboardUpdate(t, 100, model.RoleMember, token, 1)
 	require.Equal(t, []uint64{1}, response.Pending)
-	patConnectionRegistryShared.revokeToken(token.ID)
+	streamConnections.revokeToken(token.ID)
 	select {
 	case <-disconnected:
 	case <-time.After(5 * time.Second):

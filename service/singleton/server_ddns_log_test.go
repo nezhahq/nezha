@@ -42,4 +42,12 @@ func TestPublishLogsDDNSFailureWithServerIDFirst(t *testing.T) {
 
 	require.Contains(t, logged.String(),
 		"NEZHA>> Failed to update DDNS for server 42: cannot find DDNS profile 7\n")
+
+	logged.Reset()
+	require.True(t, servers.ReplaceMetadata(&model.Server{Common: model.Common{ID: 42}, Name: "renamed"}))
+	require.Empty(t, logged.String(), "a metadata edit must not trigger a DDNS lookup")
+	current, ok := servers.Get(42)
+	require.True(t, ok)
+	require.True(t, current.EnableDDNS)
+	require.Equal(t, []uint64{7}, current.DDNSProfiles)
 }

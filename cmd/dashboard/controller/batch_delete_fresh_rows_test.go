@@ -38,35 +38,31 @@ func TestBatchDeleteNeverRemovesOtherUsersFreshRows(t *testing.T) {
 		// checkedBySelect: the handler checks ownership with a SELECT, so the
 		// victim's row is committed right after that query (the race window).
 		checkedBySelect bool
-		// allOrNothing: the handler refuses the whole request when it names a
-		// row the caller cannot delete (servers, so unknown and foreign IDs
-		// look the same); the caller's own row is then deleted on its own.
-		allOrNothing bool
 	}{
 		{"cron", func(id, owner uint64) any {
 			return &model.Cron{Common: model.Common{ID: id, UserID: owner}, Name: "c", Scheduler: "@every 1h"}
-		}, batchDeleteCron, false, false},
+		}, batchDeleteCron, false},
 		{"service", func(id, owner uint64) any {
 			return &model.Service{Common: model.Common{ID: id, UserID: owner}, Name: "s", Type: model.TaskTypeHTTPGet}
-		}, batchDeleteService, false, false},
+		}, batchDeleteService, false},
 		{"notification", func(id, owner uint64) any {
 			return &model.Notification{Common: model.Common{ID: id, UserID: owner}, Name: "n"}
-		}, batchDeleteNotification, false, false},
+		}, batchDeleteNotification, false},
 		{"nat", func(id, owner uint64) any {
 			return &model.NAT{Common: model.Common{ID: id, UserID: owner}, Name: "nat", Domain: "nat-" + strconv.FormatUint(id, 10) + ".example"}
-		}, batchDeleteNAT, false, false},
+		}, batchDeleteNAT, false},
 		{"alert-rule", func(id, owner uint64) any {
 			return &model.AlertRule{Common: model.Common{ID: id, UserID: owner}, Name: "a"}
-		}, batchDeleteAlertRule, true, false},
+		}, batchDeleteAlertRule, true},
 		{"server-group", func(id, owner uint64) any {
 			return &model.ServerGroup{Common: model.Common{ID: id, UserID: owner}, Name: "g"}
-		}, batchDeleteServerGroup, true, false},
+		}, batchDeleteServerGroup, true},
 		{"notification-group", func(id, owner uint64) any {
 			return &model.NotificationGroup{Common: model.Common{ID: id, UserID: owner}, Name: "ng"}
-		}, batchDeleteNotificationGroup, true, false},
+		}, batchDeleteNotificationGroup, true},
 		{"server", func(id, owner uint64) any {
 			return &model.Server{Common: model.Common{ID: id, UserID: owner}, Name: "srv", UUID: "uuid-" + strconv.FormatUint(id, 10)}
-		}, batchDeleteServer, false, true},
+		}, batchDeleteServer, false},
 	}
 	for index, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,16 +84,13 @@ func TestBatchDeleteNeverRemovesOtherUsersFreshRows(t *testing.T) {
 			require.NoError(t, singleton.DB.Create(tc.row(ownID, member)).Error)
 
 			_, err := tc.delete(ctxAsMemberWithBody(member, []uint64{foreignID, ownID}))
-			if tc.allOrNothing {
-				require.EqualError(t, err, "permission denied")
-				var count int64
-				require.NoError(t, singleton.DB.Model(tc.row(0, 0)).Where("id = ?", ownID).Count(&count).Error)
-				require.Equal(t, int64(1), count, "a refused request must not delete anything")
-				_, err = tc.delete(ctxAsMemberWithBody(member, []uint64{ownID}))
-			}
+			require.EqualError(t, err, "permission denied")
+			var count int64
+			require.NoError(t, singleton.DB.Model(tc.row(0, 0)).Where("id = ?", ownID).Count(&count).Error)
+			require.Equal(t, int64(1), count, "a refused request must not delete anything")
+			_, err = tc.delete(ctxAsMemberWithBody(member, []uint64{ownID, ownID}))
 			require.NoError(t, err)
 
-			var count int64
 			require.NoError(t, singleton.DB.Model(tc.row(0, 0)).Where("id = ?", foreignID).Count(&count).Error)
 			require.Equal(t, int64(1), count, "another user's row was deleted")
 			require.NoError(t, singleton.DB.Model(tc.row(0, 0)).Where("id = ?", ownID).Count(&count).Error)

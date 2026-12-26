@@ -11,11 +11,11 @@ import (
 // deleteAPIToken can close active connections immediately. Without this,
 // a revoked PAT keeps streaming until the connection naturally drops.
 func TestPATConnectionRegistry_CancelsOnRevoke(t *testing.T) {
-	registry := newPATConnectionRegistry()
+	registry := newConnectionRegistry()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	deregister := registry.register(42, cancel)
+	deregister := registry.register(streamCredential{tokenID: 42}, streamOwner{}, cancel)
 	defer deregister()
 
 	registry.revokeToken(42)
@@ -28,14 +28,14 @@ func TestPATConnectionRegistry_CancelsOnRevoke(t *testing.T) {
 }
 
 func TestPATConnectionRegistry_DoesNotCancelOtherTokens(t *testing.T) {
-	registry := newPATConnectionRegistry()
+	registry := newConnectionRegistry()
 	ctxA, cancelA := context.WithCancel(context.Background())
 	ctxB, cancelB := context.WithCancel(context.Background())
 	defer cancelA()
 	defer cancelB()
 
-	deregisterA := registry.register(1, cancelA)
-	deregisterB := registry.register(2, cancelB)
+	deregisterA := registry.register(streamCredential{tokenID: 1}, streamOwner{}, cancelA)
+	deregisterB := registry.register(streamCredential{tokenID: 2}, streamOwner{}, cancelB)
 	defer deregisterA()
 	defer deregisterB()
 
@@ -55,9 +55,9 @@ func TestPATConnectionRegistry_DoesNotCancelOtherTokens(t *testing.T) {
 }
 
 func TestPATConnectionRegistry_DeregisterClearsEntry(t *testing.T) {
-	registry := newPATConnectionRegistry()
+	registry := newConnectionRegistry()
 	_, cancel := context.WithCancel(context.Background())
-	deregister := registry.register(1, cancel)
+	deregister := registry.register(streamCredential{tokenID: 1}, streamOwner{}, cancel)
 
 	deregister()
 
@@ -67,14 +67,14 @@ func TestPATConnectionRegistry_DeregisterClearsEntry(t *testing.T) {
 }
 
 func TestPATConnectionRegistry_MultipleConnsPerToken(t *testing.T) {
-	registry := newPATConnectionRegistry()
+	registry := newConnectionRegistry()
 	ctx1, c1 := context.WithCancel(context.Background())
 	ctx2, c2 := context.WithCancel(context.Background())
 	defer c1()
 	defer c2()
 
-	d1 := registry.register(7, c1)
-	d2 := registry.register(7, c2)
+	d1 := registry.register(streamCredential{tokenID: 7}, streamOwner{}, c1)
+	d2 := registry.register(streamCredential{tokenID: 7}, streamOwner{}, c2)
 	defer d1()
 	defer d2()
 
@@ -94,6 +94,6 @@ func TestPATConnectionRegistry_MultipleConnsPerToken(t *testing.T) {
 }
 
 func TestPATConnectionRegistry_RevokeUnknownTokenIsNoOp(t *testing.T) {
-	registry := newPATConnectionRegistry()
+	registry := newConnectionRegistry()
 	registry.revokeToken(999) // must not panic
 }

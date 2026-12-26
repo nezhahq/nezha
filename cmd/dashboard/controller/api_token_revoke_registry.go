@@ -1,148 +1,185 @@
 package controller
 
 import (
+	"maps"
 	"sync"
 	"time"
+
+	jwt "github.com/appleboy/gin-jwt/v2"
+	"github.com/gin-gonic/gin"
 
 	"github.com/nezhahq/nezha/model"
 )
 
-// revokeTombstoneTTL bounds how long a revoked token id is remembered to
-// close the revoke->register race. The race window is a single request's
-// auth-to-register gap (sub-second); minutes of slack is ample. Without a
-// TTL the tombstone set grows unbounded over the process lifetime as PATs
-// are created and deleted.
+// Remember revocations across the gap between authentication and registration.
 const revokeTombstoneTTL = 10 * time.Minute
 
-// patConnectionRegistry tracks active long-lived connections (terminal,
-// FM, ws/server, ws/transfer, etc.) per PAT id so that deleteAPIToken can
-// cancel them immediately on revocation. Without this, a deleted PAT
-// keeps streaming until the underlying connection naturally drops.
-//
-// The registry deliberately holds no goroutines — it only stores cancel
-// hooks the connection setup already owns. Handlers register on entry
-// and deregister on exit; revokeToken walks the per-token slice and
-// invokes every hook under the lock.
-type patConnectionRegistry struct {
-	mu      sync.Mutex
-	byToken map[uint64]map[uint64]func()
-	// revoked is a tombstone set closing the revoke->register race: a
-	// connection can pass apiTokenAuthMiddleware (token cached in ctx) and
-	// only register its cancel hook AFTER deleteAPIToken already walked the
-	// registry. Without the tombstone that late registration would survive
-	// revocation. register consults revoked under the same lock and cancels
-	// immediately when the id is already gone.
-	revoked map[uint64]time.Time
-	nextID  uint64
+type streamCredential struct {
+	tokenID   uint64
+	sessionID string
 }
 
-func newPATConnectionRegistry() *patConnectionRegistry {
-	return &patConnectionRegistry{
-		byToken: make(map[uint64]map[uint64]func()),
-		revoked: make(map[uint64]time.Time),
+type streamOwner struct {
+	userID  uint64
+	version uint64
+	ip      string
+}
+
+type activeStream struct {
+	streamOwner
+	cancel func()
+}
+
+type userRevocation struct {
+	throughVersion uint64
+	at             time.Time
+}
+
+type connectionRegistry struct {
+	mu           sync.Mutex
+	active       map[streamCredential]map[*activeStream]struct{}
+	revoked      map[streamCredential]time.Time
+	revokedUsers map[uint64]userRevocation
+}
+
+func newConnectionRegistry() *connectionRegistry {
+	return &connectionRegistry{
+		active:       make(map[streamCredential]map[*activeStream]struct{}),
+		revoked:      make(map[streamCredential]time.Time),
+		revokedUsers: make(map[uint64]userRevocation),
 	}
 }
 
-// pruneRevokedLocked drops tombstones older than revokeTombstoneTTL. Caller
-// must hold r.mu. Bounds the tombstone set to recently-revoked ids.
-func (r *patConnectionRegistry) pruneRevokedLocked(now time.Time) {
-	for id, at := range r.revoked {
-		if now.Sub(at) > revokeTombstoneTTL {
-			delete(r.revoked, id)
-		}
-	}
+var streamConnections = newConnectionRegistry()
+
+func (r *connectionRegistry) pruneLocked(now time.Time) {
+	maps.DeleteFunc(r.revoked, func(_ streamCredential, at time.Time) bool {
+		return now.Sub(at) > revokeTombstoneTTL
+	})
+	maps.DeleteFunc(r.revokedUsers, func(_ uint64, revocation userRevocation) bool {
+		return now.Sub(revocation.at) > revokeTombstoneTTL
+	})
 }
 
-// register stores cancel under tokenID and returns a deregister hook the
-// caller MUST invoke when the connection ends. Returning a closure
-// (rather than exposing an id) prevents callers from forgetting to clean
-// up and avoids leaking entries past connection lifetime.
-//
-// If tokenID was already revoked, register does NOT store the hook; it
-// cancels immediately and returns a no-op deregister, so a connection that
-// raced past revocation is torn down at once.
-func (r *patConnectionRegistry) register(tokenID uint64, cancel func()) func() {
+func (r *connectionRegistry) register(key streamCredential, owner streamOwner, cancel func()) func() {
 	r.mu.Lock()
-	now := time.Now()
-	r.pruneRevokedLocked(now)
-	if at, dead := r.revoked[tokenID]; dead && now.Sub(at) <= revokeTombstoneTTL {
+	r.pruneLocked(time.Now())
+	_, revoked := r.revoked[key]
+	user, changed := r.revokedUsers[owner.userID]
+	if revoked || (changed && owner.version <= user.throughVersion) {
 		r.mu.Unlock()
 		cancel()
 		return func() {}
 	}
-	r.nextID++
-	id := r.nextID
-	conns, ok := r.byToken[tokenID]
-	if !ok {
-		conns = make(map[uint64]func())
-		r.byToken[tokenID] = conns
+	stream := &activeStream{owner, cancel}
+	if r.active[key] == nil {
+		r.active[key] = make(map[*activeStream]struct{})
 	}
-	conns[id] = cancel
+	r.active[key][stream] = struct{}{}
 	r.mu.Unlock()
-
-	var once sync.Once
 	return func() {
-		once.Do(func() {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			if m, ok := r.byToken[tokenID]; ok {
-				delete(m, id)
-				if len(m) == 0 {
-					delete(r.byToken, tokenID)
-				}
-			}
-		})
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.active[key], stream)
+		if len(r.active[key]) == 0 {
+			delete(r.active, key)
+		}
 	}
 }
 
-// revokeToken cancels every active connection registered under tokenID,
-// clears the entry, and records a tombstone so any connection still racing
-// toward register is cancelled on arrival. Safe to call on an unknown id.
-func (r *patConnectionRegistry) revokeToken(tokenID uint64) {
+func (r *connectionRegistry) revokeToken(tokenID uint64) {
+	r.revokeCredential(streamCredential{tokenID: tokenID})
+}
+
+func (r *connectionRegistry) revokeCredential(key streamCredential) {
 	r.mu.Lock()
-	conns := r.byToken[tokenID]
-	delete(r.byToken, tokenID)
 	now := time.Now()
-	r.pruneRevokedLocked(now)
-	r.revoked[tokenID] = now
+	r.pruneLocked(now)
+	r.revoked[key] = now
+	streams := r.active[key]
+	delete(r.active, key)
 	r.mu.Unlock()
 
-	for _, cancel := range conns {
+	for stream := range streams {
+		stream.cancel()
+	}
+}
+
+// Invalidate only credentials issued before the profile change. A new login
+// may have succeeded between the database commit and this call.
+func (r *connectionRegistry) revokeUsers(ids []uint64, throughVersion uint64) {
+	r.mu.Lock()
+	now := time.Now()
+	r.pruneLocked(now)
+	for _, id := range ids {
+		r.revokedUsers[id] = userRevocation{max(throughVersion, r.revokedUsers[id].throughVersion), now}
+	}
+	cancels := r.detachLocked(func(owner streamOwner) bool {
+		user, changed := r.revokedUsers[owner.userID]
+		return changed && owner.version <= user.throughVersion
+	})
+	r.mu.Unlock()
+	for _, cancel := range cancels {
 		cancel()
 	}
 }
 
-// countForToken returns the number of active connections registered
-// under tokenID. Intended for tests + future SIEM exposure; callers MUST
-// NOT use it for policy decisions because the count can change the
-// instant the lock is released.
-func (r *patConnectionRegistry) countForToken(tokenID uint64) int {
+func (r *connectionRegistry) closeBlockedIP(ip string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.byToken[tokenID])
+	cancels := r.detachLocked(func(owner streamOwner) bool {
+		return model.SameWAFBlockRange(owner.ip, ip)
+	})
+	r.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
-var patConnectionRegistryShared = newPATConnectionRegistry()
+// Detach under the registry lock, then close outside it. A connection's
+// shutdown can itself call the deregistration hook.
+func (r *connectionRegistry) detachLocked(matches func(streamOwner) bool) []func() {
+	var cancels []func()
+	for key, streams := range r.active {
+		for stream := range streams {
+			if matches(stream.streamOwner) {
+				delete(streams, stream)
+				cancels = append(cancels, stream.cancel)
+			}
+		}
+		if len(streams) == 0 {
+			delete(r.active, key)
+		}
+	}
+	return cancels
+}
 
-// registerPATConnection wires the request-bound PAT (if any) into the
-// process-wide revocation registry. Returns a deregister hook the
-// handler MUST defer. For JWT-authenticated requests the hook is a
-// no-op so call sites stay portable.
-//
-// Long-lived endpoints (terminal, FM, ws/server, ws/transfer) call
-// this on entry and pass a cancel function that drops their websocket
-// or relay loop. deleteAPIToken then revokes every active hook
-// registered under the deleted token id.
-func registerPATConnection(c interface {
-	Get(any) (any, bool)
-}, cancel func()) func() {
-	v, ok := c.Get(apiTokenCtxKey)
-	if !ok {
+func (r *connectionRegistry) countForToken(tokenID uint64) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.active[streamCredential{tokenID: tokenID}])
+}
+
+func streamClientIP(c *gin.Context) string {
+	ip := c.GetString(model.CtxKeyRealIPStr)
+	if ip == "" && c.Request != nil {
+		ip = c.RemoteIP()
+	}
+	return ip
+}
+
+func registerStreamConnection(c *gin.Context, cancel func()) func() {
+	ip := streamClientIP(c)
+	if token := APITokenFromContext(c); token != nil {
+		return streamConnections.register(streamCredential{tokenID: token.ID}, streamOwner{userID: token.UserID, version: token.UserVersion, ip: ip}, cancel)
+	}
+	value, _ := c.Get(model.CtxKeyAuthorizedUser)
+	user, _ := value.(*model.User)
+	if user == nil {
+		return func() {} // Anonymous status stream.
+	}
+	keyID, _ := jwt.ExtractClaims(c)[jwtClaimKeyID].(string)
+	if keyID == "" {
 		return func() {}
 	}
-	tok, ok := v.(*model.APIToken)
-	if !ok || tok == nil {
-		return func() {}
-	}
-	return patConnectionRegistryShared.register(tok.ID, cancel)
+	return streamConnections.register(streamCredential{sessionID: keyID}, streamOwner{userID: user.ID, version: user.TokenVersion, ip: ip}, cancel)
 }

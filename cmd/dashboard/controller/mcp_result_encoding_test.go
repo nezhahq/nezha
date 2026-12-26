@@ -20,8 +20,7 @@ func TestMCPToolCall_unmarshalableSuccessResultReturnsExplicitToolError(t *testi
 	defer cleanup()
 	registerUnmarshalableMCPTool.Do(func() {
 		registerMCPTool(&mcpTool{
-			Name:          "test.unmarshalable-success",
-			RequiredScope: "",
+			Name: "test.unmarshalable-success",
 			Handler: func(*gin.Context, json.RawMessage) (any, error) {
 				return map[string]any{"unsupported": func() {}}, nil
 			},

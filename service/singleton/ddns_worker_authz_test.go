@@ -139,6 +139,23 @@ func TestDDNSUpdateInForceFollowsCurrentState(t *testing.T) {
 		t.Fatal("an untouched binding must stay in force")
 	}
 
+	if !servers.ReplaceMetadata(&model.Server{Common: model.Common{ID: 1, UserID: 100}, Name: "renamed"}) || !servers.ddnsUpdateInForce(server, profile) {
+		t.Fatal("a metadata edit must not cancel an authorized DNS update already in progress")
+	}
+	servers.setUserID(1, 200)
+	if servers.ddnsUpdateInForce(server, profile) {
+		t.Fatal("the worker must recheck the owner of the latest server after a metadata edit")
+	}
+
+	servers, server, profile = setup()
+	servers.Replace(&model.Server{
+		Common: model.Common{ID: 1, UserID: 100}, EnableDDNS: true,
+		DDNSProfiles: server.DDNSProfiles, OverrideDDNSDomains: map[uint64][]string{5: {"changed.example"}},
+	})
+	if servers.ddnsUpdateInForce(server, profile) {
+		t.Fatal("a domain change must stop the prior update even if profile IDs are reused")
+	}
+
 	servers, server, profile = setup()
 	DDNSShared.Delete([]uint64{5})
 	if servers.ddnsUpdateInForce(server, profile) {

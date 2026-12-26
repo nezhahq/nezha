@@ -173,7 +173,7 @@ func batchDeleteAlertRule(c *gin.Context) (any, error) {
 		return tx.Unscoped().Delete(&model.AlertRule{}, "id in (?)", deleted).Error
 	})
 	if err != nil {
-		return nil, newGormError("%v", err)
+		return nil, batchDeleteError(err)
 	}
 
 	singleton.OnDeleteAlert(deleted)
@@ -185,7 +185,7 @@ func validateRule(c *gin.Context, r *model.AlertRule) error {
 		return singleton.Localizer.ErrorT("permission denied")
 	}
 	// 规范化必须先于 trigger task 权限校验（GHSA-8fgr-wx8p-v6q7）。
-	if err := normalizeAlertRuleReferences(r); err != nil {
+	if err := normalizeAlertRuleReferences(c, r); err != nil {
 		return err
 	}
 	if len(r.Rules) > 0 {

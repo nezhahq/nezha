@@ -19,6 +19,8 @@ OAuth 的访问和刷新凭据使用保留的 `nzo_`、`nzr_` 前缀；NAT 入�
 
 OAuth 权限使用现有的 `nezha:inventory:read`、`nezha:server:read/write/delete/exec` 范围，并继续检查当前用户对服务器的访问权限。管理员也必须明确批准所选权限；OAuth 不签发 `nezha:*`、`nezha:admin:*` 等通配权限。
 
+读取文件内容和生成下载链接需要同时授权服务器读取和写入权限。只授予读取权限时仍可列出目录。
+
 授权记录以 `OAuth: <应用名称>` 出现在现有 API Token 列表中。删除该记录会同时阻止后续 MCP 调用和刷新。访问令牌最长一小时，授权及刷新有效期为 30 天；刷新不延长授权总期限。用户删除、密码版本变更、授权过期、关闭 MCP 或修改规范 MCP 地址也会阻止旧授权使用。关闭再开启 MCP 不会删除授权记录，需永久撤销时应删除对应记录。
 
 管理后台「设置 → OAuth 授权」（`/dashboard/settings/mcp-oauth`）提供以下管理能力：

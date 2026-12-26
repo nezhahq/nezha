@@ -154,11 +154,15 @@ func TestBatchDeleteServerGroupsKeepsOtherTargetsAndRollsBackOnFailure(t *testin
 		require.Equal(t, groups, current.ServerGroupIDs)
 		require.Equal(t, before[id].CronJobID, current.CronJobID)
 	}
-	deleting := []uint64{west, north, west, 999}
+	deleting := []uint64{west, north, west}
+	_, err := batchDeleteServerGroup(request(append(deleting, 999), 0))
+	require.EqualError(t, err, "permission denied")
+	checkGroups(mixed, []uint64{west, east, north})
+	checkGroups(removed, []uint64{west, north})
 	require.NoError(t, db.Exec(`CREATE TRIGGER reject_group_cleanup BEFORE UPDATE OF server_group_ids ON services
 		BEGIN SELECT RAISE(ABORT, 'cannot change service groups'); END`).Error)
-	_, err := batchDeleteServerGroup(request(deleting, 0))
-	require.Error(t, err)
+	_, err = batchDeleteServerGroup(request(deleting, 0))
+	require.ErrorContains(t, err, "cannot change service groups")
 	require.NoError(t, db.Exec("DROP TRIGGER reject_group_cleanup").Error)
 	checkGroups(mixed, []uint64{west, east, north})
 	checkGroups(removed, []uint64{west, north})

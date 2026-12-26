@@ -73,6 +73,7 @@ func validateTransferPath(path string) error {
 type transferEntry struct {
 	ControlEpoch    uint64
 	UserID          uint64
+	UserVersion     uint64
 	TokenID         uint64
 	ServerID        uint64
 	Path            string
@@ -147,8 +148,8 @@ func transferHMACSecret() string {
 // transferTokenSig 计算 entry 的 HMAC-SHA256 签名（hex）；mint 与 consume 共用。
 func transferTokenSig(e transferEntry) string {
 	mac := hmac.New(sha256.New, []byte(transferHMACSecret()))
-	fmt.Fprintf(mac, "%s|%d|%d|%d|%s|%d|%d",
-		e.Direction, e.UserID, e.TokenID, e.ServerID, e.Path, e.ExpiresAt.UnixNano(), e.ControlEpoch)
+	fmt.Fprintf(mac, "%s|%d|%d|%d|%d|%s|%d|%d",
+		e.Direction, e.UserID, e.UserVersion, e.TokenID, e.ServerID, e.Path, e.ExpiresAt.UnixNano(), e.ControlEpoch)
 	if e.OAuthGrantID != "" || e.OAuthAccessHash != "" {
 		fmt.Fprintf(mac, "|oauth:%s:%s", e.OAuthGrantID, e.OAuthAccessHash)
 	}
@@ -251,6 +252,14 @@ func kickoffTransferGC() {
 	})
 }
 
+// Check the same scopes at issue and redemption, including after a scope change.
+func transferScopes(direction transferDirection) []string {
+	if direction == transferDirUpload {
+		return []string{model.ScopeServerWrite}
+	}
+	return fileContentScopes()
+}
+
 // --- tool: fs.download_url ---
 
 type fsDownloadURLArgs struct {
@@ -287,9 +296,9 @@ func init() {
 			},
 			"required": []string{"server_id", "path"},
 		},
-		OutputSchema:  transferURLOutputSchema(),
-		RequiredScope: model.ScopeServerRead,
-		Handler:       handleFsDownloadURL,
+		OutputSchema:   transferURLOutputSchema(),
+		RequiredScopes: transferScopes(transferDirDownload),
+		Handler:        handleFsDownloadURL,
 	})
 
 	registerMCPTool(&mcpTool{
@@ -307,9 +316,9 @@ func init() {
 			},
 			"required": []string{"server_id", "path"},
 		},
-		OutputSchema:  transferURLOutputSchema(),
-		RequiredScope: model.ScopeServerWrite,
-		Handler:       handleFsUploadURL,
+		OutputSchema:   transferURLOutputSchema(),
+		RequiredScopes: transferScopes(transferDirUpload),
+		Handler:        handleFsUploadURL,
 	})
 }
 
@@ -388,6 +397,7 @@ func mintTransferTool(c *gin.Context, serverID uint64, path string, ttlSeconds i
 	}
 	entry := transferEntry{
 		UserID:              uid,
+		UserVersion:         tok.UserVersion,
 		TokenID:             tok.ID,
 		ServerID:            serverID,
 		Path:                path,
@@ -438,7 +448,8 @@ func transferRevokableContext(c *gin.Context, e *transferEntry) (context.Context
 	// the spool tmpfile until the client disconnects, allowing concurrent
 	// hung transfers to exhaust resources within the rate limit.
 	ctx, cancel := context.WithTimeout(singleton.WithServerControlEpoch(c.Request.Context(), e.ControlEpoch), maxTransferDuration)
-	dereg := patConnectionRegistryShared.register(e.TokenID, cancel)
+	owner := streamOwner{userID: e.UserID, version: e.UserVersion, ip: streamClientIP(c)}
+	dereg := streamConnections.register(streamCredential{tokenID: e.TokenID}, owner, cancel)
 	return ctx, func() {
 		dereg()
 		cancel()
@@ -1132,12 +1143,10 @@ func revalidateTransferEntry(e *transferEntry) error {
 	if tok.IsExpired(time.Now()) {
 		return errors.New("originating api token expired")
 	}
-	wantScope := model.ScopeServerRead
-	if e.Direction == transferDirUpload {
-		wantScope = model.ScopeServerWrite
-	}
-	if !tok.HasScope(wantScope) {
-		return errors.New("originating api token no longer has required scope")
+	for _, scope := range transferScopes(e.Direction) {
+		if !tok.HasScope(scope) {
+			return errors.New("originating api token no longer has required scope")
+		}
 	}
 	if !tok.CanAccessServer(e.ServerID) {
 		return errors.New("originating api token no longer covers target server")
@@ -1150,7 +1159,7 @@ func revalidateTransferEntry(e *transferEntry) error {
 	if err := singleton.DB.First(&user, e.UserID).Error; err != nil {
 		return errors.New("originating user no longer exists")
 	}
-	if user.TokenVersion != tok.UserVersion {
+	if user.TokenVersion != tok.UserVersion || tok.UserVersion != e.UserVersion {
 		return errors.New("originating api token revoked by credential change")
 	}
 	if user.Role != model.RoleAdmin && (srv.GetUserID() != e.UserID || singleton.ServerControlTransitioning(e.ServerID)) {

@@ -46,7 +46,7 @@ func TestMCPOAuthManagementOwnershipAndRedaction(t *testing.T) {
 	require.NoError(t, singleton.DB.Where("id <> ?", other.ID).First(&own).Error)
 	active, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	defer patConnectionRegistryShared.register(own.APITokenID, cancel)()
+	defer streamConnections.register(streamCredential{tokenID: own.APITokenID}, streamOwner{}, cancel)()
 	response := s.request(t, "GET", "/api/v1/mcp/oauth/grants", nil, true)
 	data := oauthManagementResult(t, response, true)
 	var page struct {
@@ -128,7 +128,7 @@ func TestMCPOAuthManagementClientDisableRevokesAllUsersAndPendingCodes(t *testin
 	other := oauthManagementOtherGrant(t, s.clientID)
 	active, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	defer patConnectionRegistryShared.register(other.APITokenID, cancel)()
+	defer streamConnections.register(streamCredential{tokenID: other.APITokenID}, streamOwner{}, cancel)()
 	_, pat := mkToken(t, s.userID, []string{model.ScopeInventoryRead}, nil)
 	pendingCode := s.approve(t)
 	ticket := s.consentTicket(t)

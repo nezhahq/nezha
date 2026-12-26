@@ -149,13 +149,10 @@ func serverStream(c *gin.Context) (any, error) {
 	}
 	defer conn.Close()
 
-	deregisterPAT := registerPATConnection(c, func() { _ = conn.Close() })
-	defer deregisterPAT()
+	deregisterStream := registerStreamConnection(c, func() { _ = conn.Close() })
+	defer deregisterStream()
 
-	userIp := c.GetString(model.CtxKeyRealIPStr)
-	if userIp == "" {
-		userIp = c.RemoteIP()
-	}
+	userIp := streamClientIP(c)
 
 	u, isMember := c.Get(model.CtxKeyAuthorizedUser)
 	var (

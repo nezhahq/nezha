@@ -26,6 +26,11 @@ func setupJWTSessionTest(t *testing.T) (cleanup func()) {
 	t.Helper()
 	require.NoError(t, idcodec.Init([]byte(jwtSessionTestMasterKey)))
 
+	// Database IDs are reused by the next in-memory fixture.
+	originalRegistry := streamConnections
+	streamConnections = newConnectionRegistry()
+	t.Cleanup(func() { streamConnections = originalRegistry })
+
 	originalDB := singleton.DB
 	originalConf := singleton.Conf
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

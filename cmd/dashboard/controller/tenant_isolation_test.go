@@ -275,7 +275,7 @@ func TestTenancy_UpdateAlertRule_ForeignOwnerRejected(t *testing.T) {
 	require.Equal(t, "foreign-rule", after.Name)
 }
 
-func TestTenancy_BatchDeleteAlertRule_ForeignOwnerSilentlySkipped(t *testing.T) {
+func TestTenancy_BatchDeleteAlertRule_ForeignOwnerRejected(t *testing.T) {
 	defer setupTenancyTest(t)()
 
 	foreign := model.AlertRule{Common: model.Common{UserID: 999}, Name: "foreign-rule"}
@@ -283,7 +283,7 @@ func TestTenancy_BatchDeleteAlertRule_ForeignOwnerSilentlySkipped(t *testing.T) 
 
 	c := ctxAsMemberWithBody(10, []uint64{foreign.ID})
 	_, err := batchDeleteAlertRule(c)
-	_ = err
+	require.EqualError(t, err, "permission denied")
 
 	var after model.AlertRule
 	require.NoError(t, singleton.DB.First(&after, foreign.ID).Error,
@@ -298,7 +298,7 @@ func TestTenancy_BatchDeleteAlertRule_ForeignOwnerSilentlySkipped(t *testing.T) 
 
 // ---------- Notification batch-delete ----------
 
-func TestTenancy_BatchDeleteNotification_ForeignOwnerSilentlySkipped(t *testing.T) {
+func TestTenancy_BatchDeleteNotification_ForeignOwnerRejected(t *testing.T) {
 	defer setupTenancyTest(t)()
 
 	foreign := model.Notification{
@@ -310,7 +310,8 @@ func TestTenancy_BatchDeleteNotification_ForeignOwnerSilentlySkipped(t *testing.
 	singleton.NotificationShared.InsertForTest(&foreign)
 
 	c := ctxAsMemberWithBody(10, []uint64{foreign.ID})
-	_, _ = batchDeleteNotification(c)
+	_, err := batchDeleteNotification(c)
+	require.EqualError(t, err, "permission denied")
 
 	var after model.Notification
 	require.NoError(t, singleton.DB.First(&after, foreign.ID).Error,

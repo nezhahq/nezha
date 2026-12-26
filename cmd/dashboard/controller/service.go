@@ -645,7 +645,9 @@ func createService(c *gin.Context) (uint64, error) {
 	if err := checkTriggerTaskReferences(c, nil, m.FailTriggerTasks, m.RecoverTriggerTasks); err != nil {
 		return 0, err
 	}
-	normalizeServiceReferences(&m)
+	if err := normalizeServiceReferences(c, &m, nil); err != nil {
+		return 0, err
+	}
 	serviceWriteMu.Lock()
 	defer serviceWriteMu.Unlock()
 	if err := validateServers(c, &m); err != nil {
@@ -710,7 +712,8 @@ func updateService(c *gin.Context) (any, error) {
 	if !m.HasPermission(c) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
-	// Trigger tasks deleted since they were stored stay accepted.
+	// Previously stored references can be pruned on edit.
+	storedSkipServers := m.SkipServers
 	storedTriggerTasks := slices.Concat(m.FailTriggerTasks, m.RecoverTriggerTasks)
 
 	m.Name = mf.Name
@@ -739,7 +742,9 @@ func updateService(c *gin.Context) (any, error) {
 	if err := checkTriggerTaskReferences(c, storedTriggerTasks, m.FailTriggerTasks, m.RecoverTriggerTasks); err != nil {
 		return 0, err
 	}
-	normalizeServiceReferences(&m)
+	if err := normalizeServiceReferences(c, &m, storedSkipServers); err != nil {
+		return nil, err
+	}
 	if err := validateServers(c, &m); err != nil {
 		return 0, err
 	}
@@ -802,7 +807,7 @@ func batchDeleteService(c *gin.Context) (any, error) {
 		return tx.Unscoped().Delete(&model.Service{}, "id in (?)", deleted).Error
 	})
 	if err != nil {
-		return nil, err
+		return nil, batchDeleteError(err)
 	}
 	singleton.ServiceSentinelShared.Delete(deleted)
 	singleton.ServiceSentinelShared.UpdateServiceList()
@@ -810,6 +815,10 @@ func batchDeleteService(c *gin.Context) (any, error) {
 }
 
 func validateServers(c *gin.Context, ss *model.Service) error {
+	if err := checkServiceSkipServerPermission(c, ss.Cover, ss.SkipServers, ss.GetUserID()); err != nil {
+		return err
+	}
+
 	if len(ss.ServerGroupIDs) > 0 {
 		if ss.Cover != model.ServiceCoverIgnoreAll || patHasServerWhitelist(c) {
 			return singleton.Localizer.ErrorT("permission denied")
@@ -829,10 +838,6 @@ func validateServers(c *gin.Context, ss *model.Service) error {
 			return singleton.Localizer.ErrorT("permission denied")
 		}
 	}
-	if err := checkServiceSkipServerPermission(c, ss.Cover, ss.SkipServers, ss.GetUserID()); err != nil {
-		return err
-	}
-
 	if err := rejectImplicitServiceCoverForLimitedPAT(c, ss.Cover, ss.SkipServers, ss.GetUserID()); err != nil {
 		return err
 	}

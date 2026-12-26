@@ -123,7 +123,7 @@ func mcpOAuthToken(c *gin.Context) {
 		// Replay revocation is committed before returning invalid_grant; rolling
 		// back that transaction would silently keep the stolen token usable.
 		if err == nil && revokedTokenID != 0 {
-			patConnectionRegistryShared.revokeToken(revokedTokenID)
+			streamConnections.revokeToken(revokedTokenID)
 		}
 		code := "invalid_grant"
 		if form.Get("grant_type") != "authorization_code" && form.Get("grant_type") != "refresh_token" {
@@ -313,7 +313,7 @@ func mcpOAuthRevoke(c *gin.Context) {
 		return
 	}
 	if revoked != 0 {
-		patConnectionRegistryShared.revokeToken(revoked)
+		streamConnections.revokeToken(revoked)
 	}
 	c.Status(http.StatusOK)
 }

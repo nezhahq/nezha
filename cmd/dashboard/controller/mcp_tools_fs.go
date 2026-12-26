@@ -57,8 +57,8 @@ func init() {
 			},
 			"required": []string{"entries"},
 		},
-		RequiredScope: model.ScopeServerRead,
-		Handler:       handleFsList,
+		RequiredScopes: []string{model.ScopeServerRead},
+		Handler:        handleFsList,
 	})
 
 	registerMCPTool(&mcpTool{
@@ -86,8 +86,8 @@ func init() {
 			},
 			"required": []string{"content", "encoding", "size"},
 		},
-		RequiredScope: model.ScopeServerRead,
-		Handler:       handleFsRead,
+		RequiredScopes: fileContentScopes(),
+		Handler:        handleFsRead,
 	})
 
 	registerMCPTool(&mcpTool{
@@ -114,8 +114,8 @@ func init() {
 			},
 			"required": []string{"size", "sha256"},
 		},
-		RequiredScope: model.ScopeServerWrite,
-		Handler:       handleFsWrite,
+		RequiredScopes: []string{model.ScopeServerWrite},
+		Handler:        handleFsWrite,
 	})
 
 	registerMCPTool(&mcpTool{
@@ -137,8 +137,8 @@ func init() {
 			},
 			"required": []string{"deleted_count"},
 		},
-		RequiredScope: model.ScopeServerDelete,
-		Handler:       handleFsDelete,
+		RequiredScopes: []string{model.ScopeServerDelete},
+		Handler:        handleFsDelete,
 	})
 }
 

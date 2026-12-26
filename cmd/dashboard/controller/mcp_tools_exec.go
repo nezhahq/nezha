@@ -67,8 +67,8 @@ func init() {
 			},
 			"required": []string{"exit_code", "stdout", "stderr", "duration_ms"},
 		},
-		RequiredScope: model.ScopeServerExec,
-		Handler:       handleServerExec,
+		RequiredScopes: []string{model.ScopeServerExec},
+		Handler:        handleServerExec,
 	})
 }
 

@@ -183,8 +183,8 @@ func transferStream(c *gin.Context) (any, error) {
 	}
 	defer conn.Close()
 
-	deregisterPAT := registerPATConnection(c, func() { _ = conn.Close() })
-	defer deregisterPAT()
+	deregisterStream := registerStreamConnection(c, func() { _ = conn.Close() })
+	defer deregisterStream()
 
 	// Pings keep the socket warm even when the broker is quiet. Without this
 	// a long idle period followed by a transfer event would race against

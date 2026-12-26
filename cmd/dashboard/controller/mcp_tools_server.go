@@ -81,8 +81,8 @@ func init() {
 			},
 			"required": []string{"servers", "count"},
 		},
-		RequiredScope: model.ScopeInventoryRead,
-		Handler:       handleServerList,
+		RequiredScopes: []string{model.ScopeInventoryRead},
+		Handler:        handleServerList,
 	})
 
 	registerMCPTool(&mcpTool{
@@ -104,8 +104,8 @@ func init() {
 			},
 			"required": []string{"id"},
 		},
-		RequiredScope: model.ScopeServerRead,
-		Handler:       handleServerGet,
+		RequiredScopes: []string{model.ScopeServerRead},
+		Handler:        handleServerGet,
 	})
 }
 

@@ -84,7 +84,7 @@ func TestMCPOAuthTransferBindsCredentialsAndCapsLifetime(t *testing.T) {
 	require.NoError(t, singleton.DB.First(&grant).Error)
 	grant.AccessExpiresAt = time.Now().Add(2 * time.Minute)
 	require.NoError(t, singleton.DB.Model(&grant).Update("access_expires_at", grant.AccessExpiresAt).Error)
-	require.NoError(t, singleton.DB.Model(&model.APIToken{}).Where("id = ?", grant.APITokenID).Update("scopes_csv", model.ScopeServerRead).Error)
+	require.NoError(t, singleton.DB.Model(&model.APIToken{}).Where("id = ?", grant.APITokenID).Update("scopes_csv", model.ScopeServerRead+","+model.ScopeServerWrite).Error)
 	u, entry := oauthTransferURL(t, s, tokens.AccessToken, transferDirDownload)
 	require.Equal(t, grant.ID, entry.OAuthGrantID)
 	require.Equal(t, grant.AccessHash, entry.OAuthAccessHash)

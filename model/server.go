@@ -18,6 +18,7 @@ import (
 
 var runtimeHolderInitMu sync.Mutex
 var nextServerReportSequence atomic.Uint64
+var nextDDNSRevision atomic.Uint64
 
 // nextServerSnapshotRevision orders the persisted runtime snapshots of
 // servers (see ServerSnapshot). It is seeded from the stored snapshots on
@@ -53,6 +54,7 @@ type Server struct {
 	DDNSProfilesRaw        string `gorm:"default:'[]';column:ddns_profiles_raw" json:"-"`
 	OverrideDDNSDomainsRaw string `gorm:"default:'{}';column:override_ddns_domains_raw" json:"-"`
 
+	ddnsRevision        atomic.Uint64
 	DDNSProfiles        []uint64            `gorm:"-" json:"ddns_profiles,omitempty" validate:"optional"` // DDNS配置
 	OverrideDDNSDomains map[uint64][]string `gorm:"-" json:"override_ddns_domains,omitempty" validate:"optional"`
 
@@ -685,6 +687,25 @@ func InitServer(s *Server) {
 	// is shown as the last report time but Reporting stays false until the
 	// Agent reports again.
 	s.runtime.Store(&serverRuntimeHolder{canonical: s, state: cloneHostState(s.State), host: cloneHost(s.Host), lastActive: s.LastActive, prevIn: s.PrevTransferInSnapshot, prevOut: s.PrevTransferOutSnapshot, countryCode: s.GeoIP.CountryCode})
+}
+
+// InheritDDNS keeps pending updates valid across metadata edits. Assign the
+// revision lazily so loaded servers and newly registered agents behave alike.
+func (s *Server) InheritDDNS(old *Server) {
+	if old.ddnsRevision.Load() == 0 {
+		old.ddnsRevision.CompareAndSwap(0, nextDDNSRevision.Add(1))
+	}
+	s.ddnsRevision.Store(old.ddnsRevision.Load())
+	s.EnableDDNS = old.EnableDDNS
+	s.DDNSProfiles, s.DDNSProfilesRaw = old.DDNSProfiles, old.DDNSProfilesRaw
+	s.OverrideDDNSDomains, s.OverrideDDNSDomainsRaw = old.OverrideDDNSDomains, old.OverrideDDNSDomainsRaw
+}
+
+// SameDDNSBinding compares revisions so removing and restoring a binding
+// cannot restart an old worker.
+func (s *Server) SameDDNSBinding(old *Server) bool {
+	revision := s.ddnsRevision.Load()
+	return s == old || (revision != 0 && revision == old.ddnsRevision.Load())
 }
 
 func (s *Server) CopyFromRunningServer(old *Server) {

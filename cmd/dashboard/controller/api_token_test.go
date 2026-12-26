@@ -625,13 +625,13 @@ func TestAPITokenAuthMW_RejectedAfterOwnerCredentialChange(t *testing.T) {
 	require.NoError(t, singleton.DB.AutoMigrate(&model.Oauth2Bind{}, &model.JWTSession{}))
 
 	originalUserInfoMap, originalAgentSecretToUserID := singleton.UserInfoMap, singleton.AgentSecretToUserId
-	originalRegistry := patConnectionRegistryShared
+	originalRegistry := streamConnections
 	singleton.UserInfoMap = make(map[uint64]model.UserInfo)
 	singleton.AgentSecretToUserId = make(map[string]uint64)
-	patConnectionRegistryShared = newPATConnectionRegistry()
+	streamConnections = newConnectionRegistry()
 	defer func() {
 		singleton.UserInfoMap, singleton.AgentSecretToUserId = originalUserInfoMap, originalAgentSecretToUserID
-		patConnectionRegistryShared = originalRegistry
+		streamConnections = originalRegistry
 	}()
 
 	hash, err := bcrypt.GenerateFromPassword([]byte("old-password"), bcrypt.MinCost)
@@ -657,7 +657,7 @@ func TestAPITokenAuthMW_RejectedAfterOwnerCredentialChange(t *testing.T) {
 	c, _ := authenticate()
 	require.False(t, c.IsAborted(), "token must work while the owner's credentials are unchanged")
 	streamDropped := false
-	defer registerPATConnection(c, func() { streamDropped = true })()
+	defer registerStreamConnection(c, func() { streamDropped = true })()
 
 	change := ctxAsUser(owner.ID, owner.Role)
 	change.Set(model.CtxKeyAuthorizedUser, &owner)

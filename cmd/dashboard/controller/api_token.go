@@ -211,7 +211,7 @@ func deleteAPIToken(c *gin.Context) (any, error) {
 	// carries this PAT — ws/server, ws/transfer, terminal, FM. Without
 	// this hook a deleted PAT keeps streaming until the underlying
 	// connection naturally drops.
-	patConnectionRegistryShared.revokeToken(id)
+	streamConnections.revokeToken(id)
 	return nil, nil
 }
 

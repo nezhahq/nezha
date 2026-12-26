@@ -208,7 +208,7 @@ func startAgentUpdates(c *gin.Context, serverIDs []uint64) <-chan agentUpdateOut
 	outcomes := make(chan agentUpdateOutcome, len(serverIDs))
 	userID := getUid(c)
 	ctx, cancel := context.WithCancel(context.Background())
-	deregister := registerPATConnection(c, cancel)
+	deregister := registerStreamConnection(c, cancel)
 	go func() {
 		defer cancel()
 		defer deregister()

@@ -3,6 +3,7 @@ package singleton
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/utils"
@@ -77,6 +78,35 @@ func OnUserUpdate(u *model.User) {
 	UserLock.Lock()
 	defer UserLock.Unlock()
 
+	publishUserLocked(u)
+}
+
+// Commit the version change and session revocations together, serialized with
+// account deletion. An old request cannot recreate a deleted account or undo
+// another credential change.
+func UpdateUserProfile(u *model.User, previousVersion uint64) error {
+	UserLock.Lock()
+	defer UserLock.Unlock()
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		saved := tx.Where("token_version = ?", previousVersion).
+			Select("Username", "Password", "RejectPassword", "TokenVersion", "AgentSecret").Updates(u)
+		if saved.Error != nil {
+			return saved.Error
+		}
+		if saved.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Model(&model.JWTSession{}).
+			Where("user_id = ? AND revoked_at IS NULL", u.ID).
+			Update("revoked_at", time.Now()).Error
+	})
+	if err == nil {
+		publishUserLocked(u)
+	}
+	return err
+}
+
+func publishUserLocked(u *model.User) {
 	if u == nil {
 		return
 	}
@@ -102,12 +132,19 @@ func WithResourceOwner(uid uint64, write func() error) error {
 }
 
 func OnUserDelete(ids []uint64, errorFunc func(string, ...any) error) error {
+	_, err := DeleteUsers(ids, errorFunc)
+	return err
+}
+
+// DeleteUsers returns only the accounts actually removed. A missing ID must
+// not invalidate connections of a future account assigned that ID.
+func DeleteUsers(ids []uint64, errorFunc func(string, ...any) error) ([]uint64, error) {
 	if len(ids) == 0 {
-		return Localizer.ErrorT("user id not specified")
+		return nil, Localizer.ErrorT("user id not specified")
 	}
 	for _, id := range ids {
 		if id == 0 {
-			return Localizer.ErrorT("cannot delete reserved user")
+			return nil, Localizer.ErrorT("cannot delete reserved user")
 		}
 	}
 
@@ -116,6 +153,7 @@ func OnUserDelete(ids []uint64, errorFunc func(string, ...any) error) error {
 
 	// A pending transfer has already changed Server.UserID. Both endpoints
 	// must survive until the agent verifies the move or it rolls back.
+	var deleted []uint64
 	var servers, tasks, pending int64
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Server{}).Where("user_id IN ?", ids).Count(&servers).Error; err != nil {
@@ -131,19 +169,22 @@ func OnUserDelete(ids []uint64, errorFunc func(string, ...any) error) error {
 		if servers != 0 || tasks != 0 || pending != 0 {
 			return nil
 		}
-		return tx.Where("id IN ?", ids).Delete(&model.User{}).Error
+		if err := tx.Model(&model.User{}).Where("id IN ?", ids).Pluck("id", &deleted).Error; err != nil {
+			return err
+		}
+		return tx.Where("id IN ?", deleted).Delete(&model.User{}).Error
 	})
 	if err != nil {
-		return errorFunc("%v", err)
+		return nil, errorFunc("%v", err)
 	}
 	if servers != 0 || tasks != 0 || pending != 0 {
-		return Localizer.ErrorT("Cannot delete users with %d servers, %d scheduled tasks and %d pending transfers. Transfer servers, resolve pending transfers and remove tasks first.", servers, tasks, pending)
+		return nil, Localizer.ErrorT("Cannot delete users with %d servers, %d scheduled tasks and %d pending transfers. Transfer servers, resolve pending transfers and remove tasks first.", servers, tasks, pending)
 	}
-	for _, uid := range ids {
+	for _, uid := range deleted {
 		if info, ok := UserInfoMap[uid]; ok {
 			delete(AgentSecretToUserId, info.AgentSecret)
 			delete(UserInfoMap, uid)
 		}
 	}
-	return nil
+	return deleted, nil
 }

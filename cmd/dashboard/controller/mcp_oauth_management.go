@@ -141,7 +141,7 @@ func revokeMCPOAuthGrant(c *gin.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	patConnectionRegistryShared.revokeToken(tokenID)
+	streamConnections.revokeToken(tokenID)
 	return nil, nil
 }
 
@@ -222,7 +222,7 @@ func updateMCPOAuthClient(c *gin.Context) (any, error) {
 		return nil, err
 	}
 	for _, id := range revoked {
-		patConnectionRegistryShared.revokeToken(id)
+		streamConnections.revokeToken(id)
 	}
 	return nil, nil
 }
