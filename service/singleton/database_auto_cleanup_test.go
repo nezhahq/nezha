@@ -354,10 +354,7 @@ func TestIncrementalDBEstimateAndOnlineCleanup(t *testing.T) {
 
 	// Online compaction alone on an incremental DB also uses incremental_vacuum.
 	var extraFree atomic.Int64
-	require.NoError(t, DB.Exec("CREATE TABLE filler (id INTEGER PRIMARY KEY, data TEXT)").Error)
-	for i := 0; i < 1500; i++ {
-		require.NoError(t, DB.Exec("INSERT INTO filler (data) VALUES (?)", "0123456789abcdef0123456789abcdef0123456789abcdef").Error)
-	}
+	seedVacuumFiller(t, 1500, "0123456789abcdef0123456789abcdef0123456789abcdef")
 	require.NoError(t, DB.Exec("DROP TABLE filler").Error)
 	extraFree.Store(stats(t).freePages)
 	require.Positive(t, extraFree.Load())

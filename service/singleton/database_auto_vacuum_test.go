@@ -41,6 +41,24 @@ func TestPlanSQLiteMaintenance(t *testing.T) {
 	}
 }
 
+// Populate the same on-disk pages in one transaction. Committing each row
+// separately can exhaust the package timeout on Windows before vacuum runs.
+func seedVacuumFiller(t *testing.T, rows int, payload string) {
+	t.Helper()
+	require.NoError(t, DB.Exec("CREATE TABLE filler (id INTEGER PRIMARY KEY, data TEXT)").Error)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < rows; i++ {
+			if err := tx.Exec("INSERT INTO filler (data) VALUES (?)", payload).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	var inserted int
+	require.NoError(t, DB.Raw("SELECT count(*) FROM filler").Row().Scan(&inserted))
+	require.Equal(t, rows, inserted)
+}
+
 // newMaintenanceTestDB opens a file database at path in the given
 // auto_vacuum mode with a table of rows, then deletes freeRatio of them.
 func newMaintenanceTestDB(t *testing.T, incremental bool, rows int, freeRatio float64) string {
@@ -51,16 +69,7 @@ func newMaintenanceTestDB(t *testing.T, incremental bool, rows int, freeRatio fl
 	if incremental {
 		require.NoError(t, vacuumToIncremental(context.Background()))
 	}
-	require.NoError(t, DB.Exec("CREATE TABLE filler (id INTEGER PRIMARY KEY, data TEXT)").Error)
-	payload := strings.Repeat("x", 1000)
-	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
-		for i := 0; i < rows; i++ {
-			if err := tx.Exec("INSERT INTO filler (data) VALUES (?)", payload).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
+	seedVacuumFiller(t, rows, strings.Repeat("x", 1000))
 	require.NoError(t, DB.Exec("DELETE FROM filler WHERE id <= ?", int(float64(rows)*freeRatio)).Error)
 	incrementalVacuumPause = 0
 	t.Cleanup(func() { incrementalVacuumPause = 50 * time.Millisecond })

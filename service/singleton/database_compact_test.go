@@ -17,11 +17,7 @@ func seedCompactTestDB(t *testing.T) int64 {
 	t.Helper()
 	newHistoryCleanupTestDB(t)
 	seedHistory(t, time.Now(), 200)
-	require.NoError(t, DB.Exec("CREATE TABLE filler (id INTEGER PRIMARY KEY, data TEXT)").Error)
-	payload := strings.Repeat("x", 1000)
-	for i := 0; i < 1000; i++ {
-		require.NoError(t, DB.Exec("INSERT INTO filler (data) VALUES (?)", payload).Error)
-	}
+	seedVacuumFiller(t, 1000, strings.Repeat("x", 1000))
 	require.NoError(t, DB.Exec("DROP TABLE filler").Error)
 	st := stats(t)
 	require.Positive(t, st.freePages)
