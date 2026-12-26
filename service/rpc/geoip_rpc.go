@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/jinzhu/copier"
+
 	"github.com/nezhahq/nezha/model"
 	geoipx "github.com/nezhahq/nezha/pkg/geoip"
 	pb "github.com/nezhahq/nezha/proto"
@@ -62,9 +64,16 @@ func (s *NezhaHandler) ReportGeoIP(ctx context.Context, report *pb.GeoIP) (*pb.G
 		// 通知必须异步发：webhook 最长会等 10 分钟，同步发送会让这次上报超时，
 		// agent 重试后又触发一次 DDNS 更新和一条通知。频率已由上面的
 		// AllowIPChangeNotification 限制。
-		message := fmt.Sprintf("[%s] %s, %s => %s", singleton.Localizer.T("IP Changed"), server.Name,
-			singleton.IPDesensitize(server.GeoIP.IP.Join()), singleton.IPDesensitize(joinedIP))
-		go singleton.NotificationShared.SendNotification(singleton.Conf.IPChangeNotificationGroupID, message, "")
+		var curServer model.Server
+		copier.Copy(&curServer, server)
+		newGeoIP := geoIP
+		curServer.GeoIP = &newGeoIP
+		message := singleton.FormatIPChangedNotification(
+			server.Name,
+			singleton.IPDesensitize(server.GeoIP.IP.Join()),
+			singleton.IPDesensitize(joinedIP),
+		)
+		go singleton.NotificationShared.SendNotification(singleton.Conf.IPChangeNotificationGroupID, message, "", &curServer)
 	}
 	ip := geoIP.IP.IPv4Addr
 	if geoIP.IP.IPv6Addr != "" && (report.GetUse6() || ip == "") {

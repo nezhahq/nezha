@@ -3,7 +3,6 @@ package rpc
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -242,11 +241,7 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 				if cr.PushSuccessful || !result.GetSuccessful() {
 					task := model.TaskNotification{Name: cr.Name, Result: result.GetData(), Success: result.GetSuccessful()}
 					groupID := cr.NotificationGroupID
-					status := singleton.Localizer.T("Scheduled Task Executed Failed")
-					if task.Success {
-						status = singleton.Localizer.T("Scheduled Task Executed Successfully")
-					}
-					message := fmt.Sprintf("[%s] %s, %s\n%s", status, task.Name, curServer.Name, task.Result)
+					message := singleton.FormatTaskResultNotification(task.Success, task.Name, curServer.Name, task.Result)
 					dispatchTaskNotification(pendingTaskNotifications, func() {
 						singleton.NotificationShared.SendTaskNotification(groupID, message, &curServer, task)
 					})
