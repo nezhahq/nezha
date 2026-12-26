@@ -2,8 +2,8 @@
   name: "OfficialAdmin"
   repository: "https://github.com/nezhahq/admin-frontend"
   author: "nezhahq"
-  version: "v2.13.0"
-  sha256: "c06cfc2986a984c8acea072d92d7130fb74aaf56c596da490e5a8766617d3719"
+  version: "v2.14.0"
+  sha256: "adaa349a4a82bf060ddb2be78060bf60a48dce829037cd26e3fe33adbdde57c6"
   is_admin: true
   is_official: true
 - path: "user-dist"
