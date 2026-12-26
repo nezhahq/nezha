@@ -28,15 +28,15 @@ jobs:
     name: Build artifacts
     runs-on: ubuntu-latest
     container:
-      image: goreleaser/goreleaser-cross:v1.26
+      image: goreleaser/goreleaser-cross:v1.27
     steps:
       - name: Install dependencies
         run: |
           apt update && apt install unzip curl -y
           # 固定版本并校验摘要：这个二进制随后就在发版构建里执行，
           # 不能跟着上游的 latest 走。
-          wget https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 -O /usr/bin/yq
-          echo "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  /usr/bin/yq" | sha256sum -c -
+          wget https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_amd64 -O /usr/bin/yq
+          echo "6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9  /usr/bin/yq" | sha256sum -c -
           chmod +x /usr/bin/yq
 
       - run: git config --global --add safe.directory /__w/nezha/nezha
@@ -71,7 +71,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/zstd-s390x
-          key: zstd-s390x-v1.5.7
+          key: zstd-s390x-v1.6.0
 
       - name: Build zstd for s390x
         if: matrix.goarch == 's390x'
@@ -83,7 +83,7 @@ jobs:
             echo "Using cached libzstd.a"
           else
             # Clone zstd source and build for s390x
-            ZSTD_VERSION=v1.5.7
+            ZSTD_VERSION=v1.6.0
             git clone --depth 1 --branch ${ZSTD_VERSION} https://github.com/facebook/zstd /tmp/zstd
             cd /tmp/zstd/lib
             CC=s390x-linux-gnu-gcc \

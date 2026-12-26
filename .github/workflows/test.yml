@@ -85,7 +85,7 @@ jobs:
           NZ_TEST_S3_ACCESS_KEY_ID: ci-access-key
           NZ_TEST_S3_SECRET_ACCESS_KEY: ci-secret-key
         run: |
-          go install github.com/johannesboyne/gofakes3/cmd/gofakes3@v1.3.0
+          go install github.com/johannesboyne/gofakes3/cmd/gofakes3@v1.4.0
           "$(go env GOPATH)/bin/gofakes3" -backend memory -initialbucket "$NZ_TEST_S3_BUCKET" -host 127.0.0.1:9100 &
           for attempt in $(seq 1 50); do
             curl -s -o /dev/null http://127.0.0.1:9100/ && break
@@ -108,7 +108,7 @@ jobs:
         env:
           GOTOOLCHAIN: auto
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
           gosec --exclude=G104,G115,G117,G203,G402,G703,G704 ./...
 
   agentcompat-stress:
