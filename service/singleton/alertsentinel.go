@@ -439,8 +439,7 @@ func checkStatusForServer(alert *model.AlertRule, server *model.Server) {
 		newIncident := alertsPrevState[alert.ID][server.ID] != _RuleCheckFail
 		if newIncident {
 			alertsPrevState[alert.ID][server.ID] = _RuleCheckFail
-			message := fmt.Sprintf("[%s] %s(%s) %s", Localizer.T("Incident"),
-				server.Name, IPDesensitize(server.GeoIP.IP.Join()), alert.Name)
+			message := FormatAlertNotification(false, server, alert.Name)
 			startAlertDelivery(alert, &curServer, message, NotificationMuteLabel.ServerIncident(server.ID, alert.ID), alertDeliveryIncident)
 		}
 		if shouldRunAlertFailTasks(alert.TriggerMode, newIncident) {
@@ -449,8 +448,7 @@ func checkStatusForServer(alert *model.AlertRule, server *model.Server) {
 	} else {
 		// 本次通过检查但上一次的状态为失败，则发送恢复通知
 		if alertsPrevState[alert.ID][server.ID] == _RuleCheckFail {
-			message := fmt.Sprintf("[%s] %s(%s) %s", Localizer.T("Resolved"),
-				server.Name, IPDesensitize(server.GeoIP.IP.Join()), alert.Name)
+			message := FormatAlertNotification(true, server, alert.Name)
 			go CronShared.SendTriggerTasks(alert.RecoverTriggerTasks, curServer.ID, alert.UserID)
 			startAlertDelivery(alert, &curServer, message, NotificationMuteLabel.ServerIncidentResolved(server.ID, alert.ID), alertDeliveryRecovery)
 		}

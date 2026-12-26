@@ -100,3 +100,50 @@ func TestGeoIPChangeNotificationsAreBoundedPerServer(t *testing.T) {
 		t.Fatal("the report waited for the notification webhook")
 	}
 }
+
+func TestGeoIPChangeNotificationFormatsMessageAndForwardsNewIP(t *testing.T) {
+	server := requestTaskSecurityServer(11, 200, "55555555-5555-5555-5555-555555555555")
+	server.Name = "node-1"
+	setupRequestTaskSecurityFixture(t, []*model.Server{server}, nil, map[uint64]model.UserInfo{200: {Role: model.RoleMember}}, map[string]uint64{"synthetic-agent-secret": 200})
+	originalCache := singleton.Cache
+	t.Cleanup(func() { singleton.Cache = originalCache })
+	singleton.Cache = cache.New(time.Minute, time.Minute)
+	singleton.Conf.EnableIPChangeNotification = true
+	singleton.Conf.EnablePlainIPInNotification = false
+	singleton.Conf.Cover = model.ConfigCoverAll
+	singleton.Conf.IPChangeNotificationGroupID = 1
+	singleton.NotificationShared.InsertForTest(&model.Notification{Common: model.Common{ID: 1}, Name: "ops"})
+	singleton.NotificationShared.UpdateGroup(&model.NotificationGroup{Common: model.Common{ID: 1}, Name: "ops"}, []uint64{1})
+
+	type delivery struct {
+		msg    string
+		server *model.Server
+	}
+	delivered := make(chan delivery, 1)
+	singleton.NotificationShared.SetSendForTest(func(_ *model.Notification, desc string, s *model.Server) error {
+		delivered <- delivery{msg: desc, server: s}
+		return nil
+	})
+
+	handler := NewNezhaHandler()
+	ctx := requestTaskSecurityAuthedStream("synthetic-agent-secret", server.UUID).Context()
+	_, err := handler.ReportGeoIP(ctx, &pb.GeoIP{Ip: &pb.IP{Ipv4: "203.0.113.2"}})
+	require.NoError(t, err)
+	_, err = handler.ReportGeoIP(ctx, &pb.GeoIP{Ip: &pb.IP{Ipv4: "198.51.100.1"}})
+	require.NoError(t, err)
+
+	select {
+	case got := <-delivered:
+		want := singleton.FormatIPChangedNotification(
+			"node-1",
+			singleton.IPDesensitize("203.0.113.2"),
+			singleton.IPDesensitize("198.51.100.1"),
+		)
+		require.Equal(t, want, got.msg)
+		require.NotNil(t, got.server)
+		require.NotNil(t, got.server.GeoIP)
+		require.Equal(t, "198.51.100.1", got.server.GeoIP.IP.IPv4Addr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("IP change notification was not delivered")
+	}
+}

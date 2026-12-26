@@ -366,7 +366,7 @@ func CronTrigger(cr *model.Cron, triggerServer ...uint64) func() {
 					// 保存当前服务器状态信息
 					curServer := model.Server{}
 					copier.Copy(&curServer, s)
-					go NotificationShared.SendNotification(cr.NotificationGroupID, Localizer.Tf("[Task failed] %s: server %s is offline and cannot execute the task", cr.Name, s.Name), "", &curServer)
+					go NotificationShared.SendNotification(cr.NotificationGroupID, FormatTaskOfflineNotification(cr.Name, s.Name), "", &curServer)
 				}
 			}
 			return
@@ -406,7 +406,7 @@ func CronTrigger(cr *model.Cron, triggerServer ...uint64) func() {
 				// 保存当前服务器状态信息
 				curServer := model.Server{}
 				copier.Copy(&curServer, s)
-				go NotificationShared.SendNotification(cr.NotificationGroupID, Localizer.Tf("[Task failed] %s: server %s is offline and cannot execute the task", cr.Name, s.Name), "", &curServer)
+				go NotificationShared.SendNotification(cr.NotificationGroupID, FormatTaskOfflineNotification(cr.Name, s.Name), "", &curServer)
 			}
 		}
 	}
