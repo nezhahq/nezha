@@ -57,7 +57,8 @@ func TestPolicy_NezhaStressWorkflowRunsCrossRepositoryTest(t *testing.T) {
 
 	setupGo := stressJob.stepNamed(t, "Set up Go")
 	requirePinnedActionRepository(t, setupGo.Uses, "actions/setup-go")
-	require.Equal(t, "^1.26.6", setupGo.With.GoVersion)
+	require.Empty(t, setupGo.With.GoVersion)
+	require.Equal(t, "nezha/go.mod", setupGo.With.GoVersionFile)
 	require.False(t, *setupGo.With.Cache)
 
 	prepareDashboardInputs := stressJob.stepNamed(t, "Prepare Dashboard build inputs")
