@@ -976,16 +976,16 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 
 	// 计算在线率，
 	var stateCode uint8
+	var upPercent uint64
+	var hasStats bool
 	{
-		upPercent := uint64(0)
 		rd := ss.serviceResponseDataStore[mh.GetId()]
 		if rd.Down+rd.Up > 0 {
 			upPercent = rd.Up * 100 / (rd.Down + rd.Up)
-		}
-		if rd.Down+rd.Up == 0 {
-			stateCode = StatusNoData
-		} else {
+			hasStats = true
 			stateCode = GetStatusCode(upPercent)
+		} else {
+			stateCode = StatusNoData
 		}
 	}
 
@@ -1003,7 +1003,7 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 			serviceCurrentStatusData.stateEpoch = serviceEventSequence.Add(1)
 		}
 
-		notifyCheck(&r, m, cs, mh, lastStatus, stateCode, serviceCurrentStatusData.stateEpoch)
+		notifyCheck(&r, m, cs, mh, lastStatus, stateCode, upPercent, hasStats, serviceCurrentStatusData.stateEpoch)
 	}
 
 	// TLS 证书报警仅适用于 HTTPS 探针。其它探针的任意响应文本
@@ -1012,6 +1012,12 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 		if ss.serviceReportBeforeTLSSideEffectsHook != nil {
 			ss.serviceReportBeforeTLSSideEffectsHook(mh.GetId())
 		}
+		reporterServer := m[r.Reporter]
+		var reporterName string
+		if reporterServer != nil {
+			reporterName = reporterServer.Name
+		}
+		serverExt := serverExtForNotification(reporterServer)
 		var errMsg string
 		if strings.HasPrefix(mh.Data, "SSL证书错误：") {
 			// i/o timeout、connection timeout、EOF 错误
@@ -1021,7 +1027,7 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 				errMsg = mh.Data
 				if cs.Notify {
 					muteLabel := NotificationMuteLabel.ServiceTLS(mh.GetId(), "network")
-					NotificationShared.SendNotificationAsync(cs.NotificationGroupID, Localizer.Tf("[TLS] Fetch cert info failed, Reporter: %s, Error: %s", cs.Name, errMsg), muteLabel)
+					NotificationShared.SendNotificationAsync(cs.NotificationGroupID, FormatTLSFetchErrorNotification(cs.Name, reporterName, errMsg), muteLabel, serverExt...)
 				}
 			}
 		} else {
@@ -1068,32 +1074,33 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 					// 证书过期提醒
 					if expiresNew.Before(time.Now().AddDate(0, 0, 7)) {
 						expiresTimeStr := expiresNew.Format("2006-01-02 15:04:05")
-						errMsg = Localizer.Tf(
-							"The TLS certificate will expire within seven days. Expiration time: %s",
-							expiresTimeStr,
-						)
+						msg := FormatTLSExpiringNotification(serviceName, expiresTimeStr)
 
 						// 静音规则： 服务id+证书过期时间
 						// 用于避免多个监测点对相同证书同时报警
 						muteLabel := NotificationMuteLabel.ServiceTLS(mh.GetId(), fmt.Sprintf("expire_%s", expiresTimeStr))
-						NotificationShared.SendNotificationAsync(notificationGroupID, fmt.Sprintf("[TLS] %s %s", serviceName, errMsg), muteLabel)
+						NotificationShared.SendNotificationAsync(notificationGroupID, msg, muteLabel, serverExt...)
 					}
 
 					// 证书变更提醒
 					if isCertChanged {
-						errMsg = Localizer.Tf(
-							"TLS certificate changed, old: issuer %s, expires at %s; new: issuer %s, expires at %s",
-							oldCert[0], expiresOld.Format("2006-01-02 15:04:05"), newCert[0], expiresNew.Format("2006-01-02 15:04:05"))
+						msg := FormatTLSChangedNotification(
+							serviceName,
+							oldCert[0],
+							expiresOld.Format("2006-01-02 15:04:05"),
+							newCert[0],
+							expiresNew.Format("2006-01-02 15:04:05"),
+						)
 
 						oldRaw, newRaw, serviceID := ss.tlsCertCache[mh.GetId()], mh.Data, mh.GetId()
 						muteLabel := NotificationMuteLabel.ServiceTLS(serviceID, fmt.Sprintf("change_%x", sha256.Sum256([]byte(newRaw))))
-						NotificationShared.sendNotificationAsync(notificationGroupID, fmt.Sprintf("[TLS] %s %s", serviceName, errMsg), muteLabel, func() {
+						NotificationShared.sendNotificationAsync(notificationGroupID, msg, muteLabel, func() {
 							ss.serviceResponseDataStoreLock.Lock()
 							if ss.serviceCurrentStatusData[serviceID] != nil && ss.tlsCertCache[serviceID] == oldRaw {
 								ss.tlsCertCache[serviceID] = newRaw
 							}
 							ss.serviceResponseDataStoreLock.Unlock()
-						})
+						}, serverExt...)
 					}
 				}
 			}
@@ -1119,14 +1126,15 @@ func delayCheck(r *ReportData, m map[uint64]*model.Server, ss *model.Service, mh
 	notificationGroupID := ss.NotificationGroupID
 	minMuteLabel := NotificationMuteLabel.ServiceLatencyMin(mh.GetId())
 	maxMuteLabel := NotificationMuteLabel.ServiceLatencyMax(mh.GetId())
+	serverExt := serverExtForNotification(reporterServer)
 	if mh.Delay > ss.MaxLatency {
 		// 延迟超过最大值
-		msg := Localizer.Tf("[Latency] %s %2f > %2f, Reporter: %s", ss.Name, mh.Delay, ss.MaxLatency, reporterServer.Name)
-		NotificationShared.SendNotificationAsync(notificationGroupID, msg, minMuteLabel)
+		msg := FormatServiceLatencyNotification(ss.Name, reporterServer.Name, mh.Delay, ss.MaxLatency, true)
+		NotificationShared.SendNotificationAsync(notificationGroupID, msg, minMuteLabel, serverExt...)
 	} else if mh.Delay < ss.MinLatency {
 		// 延迟低于最小值
-		msg := Localizer.Tf("[Latency] %s %2f < %2f, Reporter: %s", ss.Name, mh.Delay, ss.MinLatency, reporterServer.Name)
-		NotificationShared.SendNotificationAsync(notificationGroupID, msg, maxMuteLabel)
+		msg := FormatServiceLatencyNotification(ss.Name, reporterServer.Name, mh.Delay, ss.MinLatency, false)
+		NotificationShared.SendNotificationAsync(notificationGroupID, msg, maxMuteLabel, serverExt...)
 	} else {
 		// 正常延迟， 清除静音缓存
 		NotificationShared.UnMuteNotification(notificationGroupID, minMuteLabel)
@@ -1135,7 +1143,7 @@ func delayCheck(r *ReportData, m map[uint64]*model.Server, ss *model.Service, mh
 }
 
 func notifyCheck(r *ReportData, m map[uint64]*model.Server,
-	ss *model.Service, mh *pb.TaskResult, lastStatus, stateCode uint8, stateEpoch uint64) {
+	ss *model.Service, mh *pb.TaskResult, lastStatus, stateCode uint8, upPercent uint64, hasStats bool, stateEpoch uint64) {
 	// GHSA-jx78-55p5-rwv5: guard against concurrent server deletion (same TOCTOU
 	// class as the 2026-07-21 fix, a few dozen lines lower in the same worker).
 	// ServerShared has its own lock; m is a snapshot taken outside
@@ -1147,16 +1155,10 @@ func notifyCheck(r *ReportData, m map[uint64]*model.Server,
 	isNeedSendNotification := ss.Notify && (lastStatus != 0 || stateCode == StatusDown)
 	if isNeedSendNotification && reporterServer != nil {
 		notificationGroupID := ss.NotificationGroupID
-		status := StatusCodeToString(stateCode)
-		var notificationMsg string
-		if mh.Data == "" {
-			notificationMsg = Localizer.Tf("[%s] %s Reporter: %s", status, ss.Name, reporterServer.Name)
-		} else {
-			notificationMsg = Localizer.Tf("[%s] %s Reporter: %s, Error: %s", status, ss.Name, reporterServer.Name, mh.Data)
-		}
+		notificationMsg := FormatServiceStateNotification(ss.Name, stateCode, reporterServer.Name, upPercent, hasStats, mh.Delay, mh.Data)
 		muteLabel := fmt.Sprintf("%s:%d:%d", NotificationMuteLabel.ServiceStateChanged(mh.GetId()), stateCode, stateEpoch)
 
-		NotificationShared.SendServiceState(mh.GetId(), notificationGroupID, notificationMsg, muteLabel)
+		NotificationShared.SendServiceState(mh.GetId(), notificationGroupID, notificationMsg, muteLabel, serverExtForNotification(reporterServer)...)
 	}
 
 	// 判断是否需要触发任务

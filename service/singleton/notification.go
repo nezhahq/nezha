@@ -49,6 +49,7 @@ type serviceDeliveryRequest struct {
 	groupID uint64
 	desc    string
 	label   string
+	server  *model.Server
 }
 
 type orderedServiceDelivery struct {
@@ -63,8 +64,12 @@ type orderedServiceDelivery struct {
 // SendServiceState preserves incident→recovery order without allowing a
 // slow webhook to accumulate one goroutine per probe result. Only the latest
 // pending phase is retained; a failed current phase retries with backoff.
-func (c *NotificationClass) SendServiceState(serviceID, groupID uint64, desc, label string) {
-	req := serviceDeliveryRequest{groupID: groupID, desc: desc, label: label}
+func (c *NotificationClass) SendServiceState(serviceID, groupID uint64, desc, label string, ext ...*model.Server) {
+	var server *model.Server
+	if len(ext) > 0 {
+		server = ext[0]
+	}
+	req := serviceDeliveryRequest{groupID: groupID, desc: desc, label: label, server: server}
 	c.deliveryMu.Lock()
 	if c.serviceDelivery == nil {
 		c.serviceDelivery = make(map[uint64]*orderedServiceDelivery)
@@ -100,7 +105,11 @@ func (c *NotificationClass) runServiceDelivery(serviceID uint64, state *orderedS
 		if state.ctx.Err() != nil {
 			return
 		}
-		delivered := c.sendNotification(state.ctx, state.current.groupID, state.current.desc, state.current.label)
+		var ext []*model.Server
+		if state.current.server != nil {
+			ext = []*model.Server{state.current.server}
+		}
+		delivered := c.sendNotification(state.ctx, state.current.groupID, state.current.desc, state.current.label, ext...)
 		c.deliveryMu.Lock()
 		// Do not advance to a later phase until every recipient has received the
 		// current one. Otherwise a failed incident can be discarded as soon as a

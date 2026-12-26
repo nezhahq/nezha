@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 13:17+0000\n"
+"POT-Creation-Date: 2026-12-26 15:58+0000\n"
 "PO-Revision-Date: 2025-01-31 07:10+0000\n"
 "Last-Translator: UUBulb <uub@kuzu.uk>\n"
 "Language-Team: Chinese (Simplified Han script) <https://hosted.weblate.org/"
@@ -19,65 +19,83 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: Weblate 5.10-dev\n"
 
-#: cmd/dashboard/controller/alertrule.go:106
+#: cmd/dashboard/controller/alertrule.go:103
 #, c-format
 msgid "alert id %d does not exist"
 msgstr "告警 ID %d 不存在"
 
-#: cmd/dashboard/controller/alertrule.go:110
-#: cmd/dashboard/controller/alertrule.go:158
-#: cmd/dashboard/controller/alertrule.go:181
-#: cmd/dashboard/controller/alertrule.go:201
-#: cmd/dashboard/controller/alertrule.go:237
-#: cmd/dashboard/controller/alertrule.go:240
-#: cmd/dashboard/controller/controller.go:299
-#: cmd/dashboard/controller/controller.go:366
-#: cmd/dashboard/controller/cron.go:50 cmd/dashboard/controller/cron.go:66
-#: cmd/dashboard/controller/cron.go:136 cmd/dashboard/controller/cron.go:156
-#: cmd/dashboard/controller/cron.go:165 cmd/dashboard/controller/cron.go:243
-#: cmd/dashboard/controller/cron.go:276 cmd/dashboard/controller/ddns.go:144
-#: cmd/dashboard/controller/ddns.go:214 cmd/dashboard/controller/fm.go:57
-#: cmd/dashboard/controller/fm.go:119 cmd/dashboard/controller/nat.go:69
-#: cmd/dashboard/controller/nat.go:77 cmd/dashboard/controller/nat.go:81
-#: cmd/dashboard/controller/nat.go:136 cmd/dashboard/controller/nat.go:144
-#: cmd/dashboard/controller/nat.go:148 cmd/dashboard/controller/nat.go:157
-#: cmd/dashboard/controller/nat.go:195
-#: cmd/dashboard/controller/notification.go:125
-#: cmd/dashboard/controller/notification.go:188
-#: cmd/dashboard/controller/notification_group.go:78
-#: cmd/dashboard/controller/notification_group.go:151
-#: cmd/dashboard/controller/notification_group.go:160
-#: cmd/dashboard/controller/notification_group.go:228
+#: cmd/dashboard/controller/alertrule.go:107
+#: cmd/dashboard/controller/alertrule.go:162
+#: cmd/dashboard/controller/alertrule.go:185
+#: cmd/dashboard/controller/alertrule.go:205
+#: cmd/dashboard/controller/alertrule.go:249
+#: cmd/dashboard/controller/alertrule.go:252
+#: cmd/dashboard/controller/alertrule.go:281
+#: cmd/dashboard/controller/batch_delete_scope.go:18
+#: cmd/dashboard/controller/controller.go:303
+#: cmd/dashboard/controller/controller.go:370
+#: cmd/dashboard/controller/cron.go:50 cmd/dashboard/controller/cron.go:64
+#: cmd/dashboard/controller/cron.go:141 cmd/dashboard/controller/cron.go:159
+#: cmd/dashboard/controller/cron.go:168 cmd/dashboard/controller/cron.go:251
+#: cmd/dashboard/controller/cron.go:284 cmd/dashboard/controller/ddns.go:64
+#: cmd/dashboard/controller/ddns.go:127 cmd/dashboard/controller/ddns.go:158
+#: cmd/dashboard/controller/ddns.go:222 cmd/dashboard/controller/ddns.go:231
+#: cmd/dashboard/controller/fm.go:57 cmd/dashboard/controller/fm.go:119
+#: cmd/dashboard/controller/nat.go:69 cmd/dashboard/controller/nat.go:77
+#: cmd/dashboard/controller/nat.go:81 cmd/dashboard/controller/nat.go:136
+#: cmd/dashboard/controller/nat.go:144 cmd/dashboard/controller/nat.go:148
+#: cmd/dashboard/controller/nat.go:157 cmd/dashboard/controller/nat.go:195
+#: cmd/dashboard/controller/notification.go:59
+#: cmd/dashboard/controller/notification.go:113
+#: cmd/dashboard/controller/notification.go:131
+#: cmd/dashboard/controller/notification.go:186
+#: cmd/dashboard/controller/notification.go:197
+#: cmd/dashboard/controller/notification_group.go:70
+#: cmd/dashboard/controller/notification_group.go:81
+#: cmd/dashboard/controller/notification_group.go:138
+#: cmd/dashboard/controller/notification_group.go:157
+#: cmd/dashboard/controller/notification_group.go:166
+#: cmd/dashboard/controller/notification_group.go:223
+#: cmd/dashboard/controller/notification_group.go:237
 #: cmd/dashboard/controller/permissions.go:113
 #: cmd/dashboard/controller/permissions.go:118
 #: cmd/dashboard/controller/permissions.go:142
 #: cmd/dashboard/controller/permissions.go:151
-#: cmd/dashboard/controller/permissions.go:254
-#: cmd/dashboard/controller/permissions.go:264
-#: cmd/dashboard/controller/permissions.go:271
-#: cmd/dashboard/controller/permissions.go:476
-#: cmd/dashboard/controller/permissions.go:554
-#: cmd/dashboard/controller/permissions.go:562
-#: cmd/dashboard/controller/server.go:76 cmd/dashboard/controller/server.go:86
-#: cmd/dashboard/controller/server.go:89 cmd/dashboard/controller/server.go:153
-#: cmd/dashboard/controller/server.go:159
-#: cmd/dashboard/controller/server.go:190
-#: cmd/dashboard/controller/server.go:295
-#: cmd/dashboard/controller/server.go:376
-#: cmd/dashboard/controller/server.go:474
-#: cmd/dashboard/controller/server_control.go:18
-#: cmd/dashboard/controller/server_group.go:112
-#: cmd/dashboard/controller/server_group.go:177
-#: cmd/dashboard/controller/server_group.go:190
-#: cmd/dashboard/controller/server_group.go:249
-#: cmd/dashboard/controller/server_group.go:254
-#: cmd/dashboard/controller/server_group.go:303
-#: cmd/dashboard/controller/service.go:492
-#: cmd/dashboard/controller/service.go:566
-#: cmd/dashboard/controller/service.go:575
-#: cmd/dashboard/controller/service.go:630
-#: cmd/dashboard/controller/service.go:673
-#: cmd/dashboard/controller/service.go:676
+#: cmd/dashboard/controller/permissions.go:318
+#: cmd/dashboard/controller/permissions.go:328
+#: cmd/dashboard/controller/permissions.go:335
+#: cmd/dashboard/controller/permissions.go:469
+#: cmd/dashboard/controller/permissions.go:529
+#: cmd/dashboard/controller/permissions.go:547
+#: cmd/dashboard/controller/permissions.go:625
+#: cmd/dashboard/controller/permissions.go:633
+#: cmd/dashboard/controller/permissions.go:648
+#: cmd/dashboard/controller/resource_reference_limits.go:104
+#: cmd/dashboard/controller/server.go:89 cmd/dashboard/controller/server.go:92
+#: cmd/dashboard/controller/server.go:99 cmd/dashboard/controller/server.go:102
+#: cmd/dashboard/controller/server.go:167
+#: cmd/dashboard/controller/server.go:173
+#: cmd/dashboard/controller/server.go:305
+#: cmd/dashboard/controller/server.go:386
+#: cmd/dashboard/controller/server.go:390
+#: cmd/dashboard/controller/server.go:488
+#: cmd/dashboard/controller/server_control.go:30
+#: cmd/dashboard/controller/server_control.go:43
+#: cmd/dashboard/controller/server_group.go:106
+#: cmd/dashboard/controller/server_group.go:172
+#: cmd/dashboard/controller/server_group.go:184
+#: cmd/dashboard/controller/server_group.go:188
+#: cmd/dashboard/controller/server_group.go:250
+#: cmd/dashboard/controller/server_group.go:255
+#: cmd/dashboard/controller/server_group.go:340
+#: cmd/dashboard/controller/service.go:618
+#: cmd/dashboard/controller/service.go:702
+#: cmd/dashboard/controller/service.go:713
+#: cmd/dashboard/controller/service.go:784
+#: cmd/dashboard/controller/service.go:824
+#: cmd/dashboard/controller/service.go:838
+#: cmd/dashboard/controller/service.go:848
+#: cmd/dashboard/controller/service.go:851
 #: cmd/dashboard/controller/terminal.go:49
 #: cmd/dashboard/controller/terminal.go:111
 #: cmd/dashboard/controller/transfer.go:79
@@ -87,51 +105,53 @@ msgstr "告警 ID %d 不存在"
 msgid "permission denied"
 msgstr "权限不够"
 
-#: cmd/dashboard/controller/alertrule.go:190
+#: cmd/dashboard/controller/alertrule.go:194
 msgid "rule is not set"
 msgstr "规则未设置"
 
-#: cmd/dashboard/controller/alertrule.go:193
+#: cmd/dashboard/controller/alertrule.go:197
+#: cmd/dashboard/controller/alertrule.go:210
 msgid "unsupported rule type"
 msgstr "不支持的规则类型"
 
-#: cmd/dashboard/controller/alertrule.go:196
+#: cmd/dashboard/controller/alertrule.go:200
+#: cmd/dashboard/controller/alertrule.go:276
 msgid "invalid rule thresholds"
 msgstr "规则阈值无效"
 
-#: cmd/dashboard/controller/alertrule.go:206
+#: cmd/dashboard/controller/alertrule.go:213
 msgid "duration need to be at least 3"
 msgstr "duration 至少为 3"
 
-#: cmd/dashboard/controller/alertrule.go:209
+#: cmd/dashboard/controller/alertrule.go:216
 msgid "duration is too large"
 msgstr "duration 过大"
 
-#: cmd/dashboard/controller/alertrule.go:213
+#: cmd/dashboard/controller/alertrule.go:220
 msgid "cycle_start must be in year 2000 or later"
 msgstr "cycle_start 不能早于 2000 年"
 
-#: cmd/dashboard/controller/alertrule.go:216
+#: cmd/dashboard/controller/alertrule.go:223
 msgid "invalid cycle unit"
 msgstr "周期单位无效"
 
-#: cmd/dashboard/controller/alertrule.go:219
+#: cmd/dashboard/controller/alertrule.go:226
 msgid "cycle_interval need to be at least 1"
 msgstr "cycle_interval 至少为 1"
 
-#: cmd/dashboard/controller/alertrule.go:222
+#: cmd/dashboard/controller/alertrule.go:229
 msgid "cycle_interval is too large"
 msgstr "cycle_interval 过大"
 
-#: cmd/dashboard/controller/alertrule.go:225
+#: cmd/dashboard/controller/alertrule.go:232
 msgid "cycle_start is not set"
 msgstr "cycle_start 未设置"
 
-#: cmd/dashboard/controller/alertrule.go:228
+#: cmd/dashboard/controller/alertrule.go:235
 msgid "cycle_start is a future value"
 msgstr "cycle_start 是未来值"
 
-#: cmd/dashboard/controller/alertrule.go:233
+#: cmd/dashboard/controller/alertrule.go:243
 msgid "need to configure at least a single rule"
 msgstr "需要至少定义一条规则"
 
@@ -141,7 +161,7 @@ msgid "%s: this setting is managed by an environment variable"
 msgstr "%s：该设置由环境变量管理"
 
 #: cmd/dashboard/controller/backup.go:83
-#: cmd/dashboard/controller/backup_i18n_test.go:83
+#: cmd/dashboard/controller/backup_i18n_test.go:123
 msgid "restore token is invalid or expired; run the check again"
 msgstr "恢复令牌无效或已过期，请重新执行检查"
 
@@ -206,7 +226,7 @@ msgid "the dashboard is restarting to apply a restore"
 msgstr "面板正在重启以完成恢复"
 
 #: cmd/dashboard/controller/backup.go:112
-#: cmd/dashboard/controller/database.go:81
+#: cmd/dashboard/controller/database.go:155
 msgid "another database cleanup or maintenance is in progress"
 msgstr "另一个数据库清理或维护正在进行"
 
@@ -345,57 +365,76 @@ msgstr "只能上传一个文件"
 msgid "no backup file uploaded"
 msgstr "未上传备份文件"
 
-#: cmd/dashboard/controller/controller.go:293
-#: cmd/dashboard/controller/controller.go:361
+#: cmd/dashboard/controller/controller.go:297
+#: cmd/dashboard/controller/controller.go:365
 #: cmd/dashboard/controller/oauth2.go:82 cmd/dashboard/controller/oauth2.go:218
 #: cmd/dashboard/controller/oauth2.go:228
-#: cmd/dashboard/controller/oauth2.go:363
-#: cmd/dashboard/controller/server_group.go:186
-#: cmd/dashboard/controller/user.go:27 cmd/dashboard/controller/user.go:63
+#: cmd/dashboard/controller/oauth2.go:363 cmd/dashboard/controller/user.go:28
+#: cmd/dashboard/controller/user.go:64
 msgid "unauthorized"
 msgstr "未授权"
 
-#: cmd/dashboard/controller/controller.go:316
+#: cmd/dashboard/controller/controller.go:320
 msgid "database error"
 msgstr "数据库错误"
 
-#: cmd/dashboard/controller/cron.go:92 cmd/dashboard/controller/cron.go:190
+#: cmd/dashboard/controller/cron.go:95 cmd/dashboard/controller/cron.go:198
 msgid "scheduled tasks cannot be triggered by alarms"
 msgstr "计划任务不能被告警触发"
 
-#: cmd/dashboard/controller/cron.go:161 cmd/dashboard/controller/cron.go:239
+#: cmd/dashboard/controller/cron.go:164 cmd/dashboard/controller/cron.go:247
+#: cmd/dashboard/controller/permissions.go:664
 #, c-format
 msgid "task id %d does not exist"
 msgstr "任务 id %d 不存在"
 
-#: cmd/dashboard/controller/database.go:73
+#: cmd/dashboard/controller/database.go:141
 #, c-format
 msgid "retention days must be between %d and %d"
 msgstr "保留天数必须在 %d 到 %d 之间"
 
-#: cmd/dashboard/controller/database.go:75
+#: cmd/dashboard/controller/database.go:143
+#, c-format
+msgid "auto cleanup retention days must be 0 or between %d and %d"
+msgstr "自动清理保留天数必须为 0 或在 %d 到 %d 之间"
+
+#: cmd/dashboard/controller/database.go:145
 msgid "service history is not stored in the SQLite database"
 msgstr "服务监控历史未存储在 SQLite 数据库中"
 
-#: cmd/dashboard/controller/database.go:77
+#: cmd/dashboard/controller/database.go:147
 msgid "vacuum mode must be none, online or restart"
 msgstr "压缩方式必须是 none、online 或 restart"
 
-#: cmd/dashboard/controller/database.go:79
+#: cmd/dashboard/controller/database.go:149
+msgid "vacuum mode must be online or restart"
+msgstr "压缩方式必须是 online 或 restart"
+
+#: cmd/dashboard/controller/database.go:151
+msgid ""
+"not enough free disk space to compact the database while restarting; nothing "
+"was deleted"
+msgstr "磁盘剩余空间不足，无法在重启时压缩数据库；未删除任何数据"
+
+#: cmd/dashboard/controller/database.go:153
 msgid ""
 "the dashboard cannot restart itself, so it cannot compact the database while "
 "restarting"
 msgstr "面板无法自动重启，不能使用“重启时压缩”"
 
-#: cmd/dashboard/controller/ddns.go:71 cmd/dashboard/controller/ddns.go:132
+#: cmd/dashboard/controller/ddns.go:74 cmd/dashboard/controller/ddns.go:142
 msgid "the retry count must be an integer between 1 and 10"
 msgstr "重试次数必须为大于 1 且不超过 10 的整数"
 
-#: cmd/dashboard/controller/ddns.go:140 cmd/dashboard/controller/ddns.go:187
+#: cmd/dashboard/controller/ddns.go:154 cmd/dashboard/controller/ddns.go:201
 #: cmd/dashboard/controller/nat.go:153
 #, c-format
 msgid "profile id %d does not exist"
 msgstr "配置 id %d 不存在"
+
+#: cmd/dashboard/controller/ddns.go:251
+msgid "unsupported DDNS provider"
+msgstr "不支持的 DDNS 供应商"
 
 #: cmd/dashboard/controller/fm.go:52 cmd/dashboard/controller/fm.go:60
 #: cmd/dashboard/controller/terminal.go:42
@@ -414,27 +453,28 @@ msgstr ""
 
 #: cmd/dashboard/controller/nat.go:58 cmd/dashboard/controller/nat.go:63
 #: cmd/dashboard/controller/nat.go:127 cmd/dashboard/controller/nat.go:132
-#: cmd/dashboard/controller/server_group.go:301
+#: cmd/dashboard/controller/server_group.go:338
+#: cmd/dashboard/controller/service.go:831
 msgid "have invalid server id"
 msgstr "服务器 id 无效"
 
-#: cmd/dashboard/controller/notification.go:83
-#: cmd/dashboard/controller/notification.go:154
+#: cmd/dashboard/controller/notification.go:86
+#: cmd/dashboard/controller/notification.go:160
 msgid "a test message"
 msgstr "一条测试信息"
 
-#: cmd/dashboard/controller/notification.go:121
+#: cmd/dashboard/controller/notification.go:127
 #, c-format
 msgid "notification id %d does not exist"
 msgstr "通知方式 id %d 不存在"
 
-#: cmd/dashboard/controller/notification_group.go:93
-#: cmd/dashboard/controller/notification_group.go:170
+#: cmd/dashboard/controller/notification_group.go:96
+#: cmd/dashboard/controller/notification_group.go:176
 msgid "have invalid notification id"
 msgstr "通知方式 id 无效"
 
-#: cmd/dashboard/controller/notification_group.go:156
-#: cmd/dashboard/controller/server_group.go:182
+#: cmd/dashboard/controller/notification_group.go:162
+#: cmd/dashboard/controller/server_group.go:180
 #, c-format
 msgid "group id %d does not exist"
 msgstr "组 id %d 不存在"
@@ -472,144 +512,125 @@ msgid "oauth2 user not binded yet"
 msgstr "oauth2 用户仍未绑定"
 
 #: cmd/dashboard/controller/online_history.go:35
-#: cmd/dashboard/controller/online_history_test.go:219
-#: cmd/dashboard/controller/online_history_test.go:225
-#: cmd/dashboard/controller/online_history_test.go:255
-#: cmd/dashboard/controller/server.go:609
-#: cmd/dashboard/controller/service.go:291
+#: cmd/dashboard/controller/online_history_test.go:220
+#: cmd/dashboard/controller/online_history_test.go:226
+#: cmd/dashboard/controller/online_history_test.go:256
+#: cmd/dashboard/controller/server.go:623
+#: cmd/dashboard/controller/service.go:385
 msgid "server not found"
 msgstr "未找到服务器"
 
 #: cmd/dashboard/controller/online_history.go:47
-#: cmd/dashboard/controller/online_history_test.go:171
+#: cmd/dashboard/controller/online_history_test.go:172
 msgid "invalid days parameter"
 msgstr "days 参数无效"
 
 #: cmd/dashboard/controller/online_history.go:57
-#: cmd/dashboard/controller/server.go:626
-#: cmd/dashboard/controller/service.go:170
-#: cmd/dashboard/controller/service.go:304
+#: cmd/dashboard/controller/server.go:640
+#: cmd/dashboard/controller/service.go:174
+#: cmd/dashboard/controller/service.go:398
 msgid "unauthorized: only 1d data available for guests"
 msgstr "未授权：访客只能查看 1 天的数据"
 
-#: cmd/dashboard/controller/permissions.go:559
+#: cmd/dashboard/controller/permissions.go:630
 #, c-format
 msgid "notification group id %d does not exist"
 msgstr "通知组 id %d 不存在"
 
-#: cmd/dashboard/controller/resource_reference_limits.go:139
+#: cmd/dashboard/controller/resource_reference_limits.go:125
 #, c-format
 msgid "too many domains, at most %d"
 msgstr "域名过多，最多 %d 个"
 
-#: cmd/dashboard/controller/resource_reference_limits.go:149
+#: cmd/dashboard/controller/resource_reference_limits.go:135
 msgid "error parsing %s: %v"
 msgstr "解析 %s 时发生错误：%v"
 
-#: cmd/dashboard/controller/resource_reference_limits.go:187
+#: cmd/dashboard/controller/resource_reference_limits.go:178
 #, c-format
 msgid "too many rules, at most %d"
 msgstr "规则过多，最多 %d 条"
 
-#: cmd/dashboard/controller/server.go:84 cmd/dashboard/controller/server.go:129
+#: cmd/dashboard/controller/server.go:87 cmd/dashboard/controller/server.go:137
+#: cmd/dashboard/controller/server.go:141
 #, c-format
 msgid "server id %d does not exist"
 msgstr "服务器 id %d 不存在"
 
-#: cmd/dashboard/controller/server.go:330
+#: cmd/dashboard/controller/server.go:340
 msgid "operation timeout"
 msgstr "操作超时"
 
-#: cmd/dashboard/controller/server.go:343
+#: cmd/dashboard/controller/server.go:353
 msgid "get server config failed: %v"
 msgstr "获取服务器配置失败: %v"
 
-#: cmd/dashboard/controller/server.go:347
+#: cmd/dashboard/controller/server.go:357
 msgid "get server config failed"
 msgstr "获取服务器配置失败"
 
-#: cmd/dashboard/controller/server.go:466
+#: cmd/dashboard/controller/server.go:480
 #, c-format
 msgid "too many server ids (max %d)"
 msgstr "服务器 id 过多（最多 %d 个）"
 
-#: cmd/dashboard/controller/server.go:470
+#: cmd/dashboard/controller/server.go:484
 msgid "user id is required"
 msgstr "需要提供用户 id"
 
-#: cmd/dashboard/controller/server.go:481
+#: cmd/dashboard/controller/server.go:495
 #, c-format
 msgid "user id %d does not exist"
 msgstr "用户 id %d 不存在"
 
-#: cmd/dashboard/controller/server.go:616
+#: cmd/dashboard/controller/server.go:630
 msgid "invalid metric name"
 msgstr "指标名称无效"
 
-#: cmd/dashboard/controller/service.go:157
+#: cmd/dashboard/controller/service.go:161
 msgid "service not found"
 msgstr "未找到服务"
 
-#: cmd/dashboard/controller/service.go:571
+#: cmd/dashboard/controller/service.go:709
 #, c-format
 msgid "service id %d does not exist"
 msgstr "服务 id %d 不存在"
 
-#: cmd/dashboard/controller/user.go:68
+#: cmd/dashboard/controller/user.go:69
 msgid "incorrect password"
 msgstr "密码错误"
 
-#: cmd/dashboard/controller/user.go:74
+#: cmd/dashboard/controller/user.go:75
 msgid "password must contain 8 to 72 bytes"
 msgstr "密码长度必须为 8 到 72 字节"
 
-#: cmd/dashboard/controller/user.go:89
+#: cmd/dashboard/controller/user.go:90
 msgid "you don't have any oauth2 bindings"
 msgstr "你没有任何 oauth2 绑定关系"
 
-#: cmd/dashboard/controller/user.go:152
+#: cmd/dashboard/controller/user.go:141
 msgid "password length must be greater than 6"
 msgstr "密码长度必须大于 6"
 
-#: cmd/dashboard/controller/user.go:155
+#: cmd/dashboard/controller/user.go:144
 msgid "username can't be empty"
 msgstr "用户名不能为空"
 
-#: cmd/dashboard/controller/user.go:158
+#: cmd/dashboard/controller/user.go:147
 msgid "invalid role"
 msgstr "不正确的角色"
 
-#: cmd/dashboard/controller/user.go:198
+#: cmd/dashboard/controller/user.go:187 service/singleton/user.go:147
 msgid "cannot delete reserved user"
 msgstr "无法删除保留用户"
 
-#: cmd/dashboard/controller/user.go:201
+#: cmd/dashboard/controller/user.go:190
 msgid "can't delete yourself"
 msgstr "无法删除自己"
 
-#: service/rpc/geoip_rpc.go:65
-msgid "IP Changed"
-msgstr "IP 变更"
-
-#: service/rpc/io_stream.go:99
+#: service/rpc/io_stream.go:100
 msgid "timeout: stream endpoints not established"
 msgstr "超时：数据流两端未建立连接"
-
-#: service/rpc/nezha.go:243
-msgid "Scheduled Task Executed Successfully"
-msgstr "计划任务执行成功"
-
-#: service/rpc/nezha.go:250
-msgid "Scheduled Task Executed Failed"
-msgstr "计划任务执行失败"
-
-#: service/singleton/alertsentinel.go:405
-msgid "Incident"
-msgstr "事件"
-
-#: service/singleton/alertsentinel.go:415
-msgid "Resolved"
-msgstr "恢复"
 
 #: service/singleton/crontask.go:114
 msgid "Tasks failed to register: ["
@@ -620,92 +641,190 @@ msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr "] 这些任务将无法正常执行,请进入后台重新修改保存。"
 
-#: service/singleton/crontask.go:369 service/singleton/crontask.go:409
-#, c-format
-msgid "[Task failed] %s: server %s is offline and cannot execute the task"
-msgstr "[任务失败] %s，服务器 %s 离线，无法执行"
+#: service/singleton/notification_format.go:44
+msgid "Incident"
+msgstr "告警"
 
-#: service/singleton/servicesentinel.go:996
-#, c-format
-msgid "[TLS] Fetch cert info failed, Reporter: %s, Error: %s"
-msgstr "[TLS] 获取证书信息失败，报告服务：%s，错误信息：%s"
+#: service/singleton/notification_format.go:47
+msgid "Resolved"
+msgstr "恢复"
 
-#: service/singleton/servicesentinel.go:1044
+#: service/singleton/notification_format.go:58
+#: service/singleton/notification_format.go:157
+#: service/singleton/notification_format.go:170
 #, c-format
-msgid "The TLS certificate will expire within seven days. Expiration time: %s"
-msgstr "TLS 证书将在 7 天内过期。过期时间为：%s"
+msgid "Server: %s"
+msgstr "服务器：%s"
 
-#: service/singleton/servicesentinel.go:1057
+#: service/singleton/notification_format.go:63
 #, c-format
-msgid ""
-"TLS certificate changed, old: issuer %s, expires at %s; new: issuer %s, "
-"expires at %s"
-msgstr ""
-"TLS 证书发生更改，旧值：颁发者 %s，过期日 %s；新值：颁发者 %s，过期日 %s"
+msgid "IP: %s"
+msgstr "IP：%s"
 
-#: service/singleton/servicesentinel.go:1096
+#: service/singleton/notification_format.go:76
+#: service/singleton/notification_format.go:97
+#: service/singleton/notification_format.go:113
 #, c-format
-msgid "[Latency] %s %2f > %2f, Reporter: %s"
-msgstr "[延迟告警] %s %2f > %2f，报告服务: %s"
+msgid "Reporter: %s"
+msgstr "探测节点：%s"
 
-#: service/singleton/servicesentinel.go:1100
+#: service/singleton/notification_format.go:80
 #, c-format
-msgid "[Latency] %s %2f < %2f, Reporter: %s"
-msgstr "[延迟告警] %s %2f < %2f，报告服务: %s"
+msgid "Availability: %d%% | Latency: %.2f ms"
+msgstr "可用率：%d%% | 延迟：%.2f ms"
 
-#: service/singleton/servicesentinel.go:1125
+#: service/singleton/notification_format.go:82
 #, c-format
-msgid "[%s] %s Reporter: %s"
-msgstr "[%s] %s 报告服务：%s"
+msgid "Availability: %d%%"
+msgstr "可用率：%d%%"
 
-#: service/singleton/servicesentinel.go:1127
+#: service/singleton/notification_format.go:84
 #, c-format
-msgid "[%s] %s Reporter: %s, Error: %s"
-msgstr "[%s] %s 报告服务：%s，错误信息：%s"
+msgid "Latency: %.2f ms"
+msgstr "延迟：%.2f ms"
 
-#: service/singleton/servicesentinel.go:1168
+#: service/singleton/notification_format.go:87
+#: service/singleton/notification_format.go:116
+#, c-format
+msgid "Error: %s"
+msgstr "错误信息：%s"
+
+#: service/singleton/notification_format.go:94
+msgid "Latency"
+msgstr "延迟告警"
+
+#: service/singleton/notification_format.go:100
+#, c-format
+msgid "Latency: %.2f ms > %.2f ms"
+msgstr "延迟：%.2f ms > %.2f ms"
+
+#: service/singleton/notification_format.go:102
+#, c-format
+msgid "Latency: %.2f ms < %.2f ms"
+msgstr "延迟：%.2f ms < %.2f ms"
+
+#: service/singleton/notification_format.go:110
+msgid "Failed to fetch certificate info"
+msgstr "获取证书信息失败"
+
+#: service/singleton/notification_format.go:124
+msgid "The TLS certificate will expire within seven days"
+msgstr "TLS 证书将在 7 天内过期"
+
+#: service/singleton/notification_format.go:125
+#, c-format
+msgid "Expires at: %s"
+msgstr "过期时间：%s"
+
+#: service/singleton/notification_format.go:132
+msgid "TLS certificate changed"
+msgstr "TLS 证书已变更"
+
+#: service/singleton/notification_format.go:133
+#, c-format
+msgid "Old: %s (%s)"
+msgstr "旧证书：%s（%s）"
+
+#: service/singleton/notification_format.go:134
+#, c-format
+msgid "New: %s (%s)"
+msgstr "新证书：%s（%s）"
+
+#: service/singleton/notification_format.go:140
+msgid "IP Changed"
+msgstr "IP 变更"
+
+#: service/singleton/notification_format.go:141
+#, c-format
+msgid "Old IP: %s"
+msgstr "原 IP：%s"
+
+#: service/singleton/notification_format.go:142
+#, c-format
+msgid "New IP: %s"
+msgstr "新 IP：%s"
+
+#: service/singleton/notification_format.go:148
+msgid "Scheduled Task Executed Failed"
+msgstr "计划任务执行失败"
+
+#: service/singleton/notification_format.go:151
+msgid "Scheduled Task Executed Successfully"
+msgstr "计划任务执行成功"
+
+#: service/singleton/notification_format.go:167
+msgid "Task Failed"
+msgstr "任务失败"
+
+#: service/singleton/notification_format.go:172
+msgid "Reason: server is offline and cannot execute the task"
+msgstr "原因：服务器离线，无法执行任务"
+
+#: service/singleton/servicesentinel.go:1198
 msgid "No Data"
 msgstr "无数据"
 
-#: service/singleton/servicesentinel.go:1170
+#: service/singleton/servicesentinel.go:1200
 msgid "Good"
 msgstr "正常"
 
-#: service/singleton/servicesentinel.go:1172
+#: service/singleton/servicesentinel.go:1202
 msgid "Low Availability"
 msgstr "低可用"
 
-#: service/singleton/servicesentinel.go:1174
+#: service/singleton/servicesentinel.go:1204
 msgid "Down"
 msgstr "故障"
 
-#: service/singleton/user.go
-#, go-format
-msgid "Cannot delete users with %d servers, %d scheduled tasks and %d pending transfers. Transfer servers, resolve pending transfers and remove tasks first."
-msgstr "无法删除所选用户。相关资源包括 %d 台服务器、%d 个定时任务、%d 项待完成的转移。请先完成或取消转移，转出服务器并移除定时任务。"
-
-#: service/singleton/user.go:132
+#: service/singleton/user.go:143
 msgid "user id not specified"
 msgstr "用户 ID 未指定"
 
-#: cmd/dashboard/controller/database.go:102
-msgid "vacuum mode must be online or restart"
-msgstr "压缩方式必须是 online 或 restart"
-
-#: cmd/dashboard/controller/database.go:121
+#: service/singleton/user.go:181
 #, c-format
-msgid "auto cleanup retention days must be 0 or between %d and %d"
-msgstr "自动清理保留天数必须为 0 或在 %d 到 %d 之间"
-
-#: cmd/dashboard/controller/database.go:129
 msgid ""
-"not enough free disk space to compact the database while restarting; nothing "
-"was deleted"
-msgstr "磁盘剩余空间不足，无法在重启时压缩数据库；未删除任何数据"
+"Cannot delete users with %d servers, %d scheduled tasks and %d pending "
+"transfers. Transfer servers, resolve pending transfers and remove tasks "
+"first."
+msgstr ""
+"无法删除所选用户。相关资源包括 %d 台服务器、%d 个定时任务、%d 项待完成的转"
+"移。请先完成或取消转移，转出服务器并移除定时任务。"
 
-#: cmd/dashboard/controller/ddns.go:242
-msgid "unsupported DDNS provider"
-msgstr "不支持的 DDNS 供应商"
+#, c-format
+#~ msgid "[Task failed] %s: server %s is offline and cannot execute the task"
+#~ msgstr "[任务失败] %s，服务器 %s 离线，无法执行"
+
+#, c-format
+#~ msgid "[TLS] Fetch cert info failed, Reporter: %s, Error: %s"
+#~ msgstr "[TLS] 获取证书信息失败，报告服务：%s，错误信息：%s"
+
+#, c-format
+#~ msgid ""
+#~ "The TLS certificate will expire within seven days. Expiration time: %s"
+#~ msgstr "TLS 证书将在 7 天内过期。过期时间为：%s"
+
+#, c-format
+#~ msgid ""
+#~ "TLS certificate changed, old: issuer %s, expires at %s; new: issuer %s, "
+#~ "expires at %s"
+#~ msgstr ""
+#~ "TLS 证书发生更改，旧值：颁发者 %s，过期日 %s；新值：颁发者 %s，过期日 %s"
+
+#, c-format
+#~ msgid "[Latency] %s %2f > %2f, Reporter: %s"
+#~ msgstr "[延迟告警] %s %2f > %2f，报告服务: %s"
+
+#, c-format
+#~ msgid "[Latency] %s %2f < %2f, Reporter: %s"
+#~ msgstr "[延迟告警] %s %2f < %2f，报告服务: %s"
+
+#, c-format
+#~ msgid "[%s] %s Reporter: %s"
+#~ msgstr "[%s] %s 报告服务：%s"
+
+#, c-format
+#~ msgid "[%s] %s Reporter: %s, Error: %s"
+#~ msgstr "[%s] %s 报告服务：%s，错误信息：%s"
 
 #~ msgid "timeout: no connection established"
 #~ msgstr "超时：无连接建立"
