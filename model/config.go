@@ -366,6 +366,14 @@ func (c *Config) Save() error {
 	return c.save()
 }
 
+// PlainIPInNotification reads the IP visibility setting under the same lock
+// as a dashboard settings update.
+func (c *Config) PlainIPInNotification() bool {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	return c.EnablePlainIPInNotification
+}
+
 // WithWriteLock runs mutate while holding the config write lock, for a
 // handler that assigns several settings and then persists them: a save from
 // another request (PUT /database/history-retention, the MCP kill switch)

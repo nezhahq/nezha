@@ -3,13 +3,11 @@ package rpc
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"sync"
 	"time"
 	"unicode/utf8"
 
-	"github.com/jinzhu/copier"
 	"github.com/nezhahq/nezha/pkg/tsdb"
 
 	"github.com/nezhahq/nezha/model"
@@ -234,21 +232,15 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 			cr, _ := singleton.CronShared.Get(result.GetId())
 			// 任务结果 ID 来自 agent，必须确认该 cron 本应派发给当前 reporter。
 			if singleton.CanReportCronResult(cr, server) {
-				// 保存当前服务器状态信息
-				var curServer model.Server
-				copier.Copy(&curServer, server)
 				// 通知必须异步发：webhook 最长会等 10 分钟，同步发送会把这台 agent 的
 				// 接收循环卡住，期间它的探测结果和 MCP 调用结果都收不进来。
 				if cr.PushSuccessful || !result.GetSuccessful() {
+					curServer := singleton.NotificationServer(server, server.RuntimeSnapshot())
 					task := model.TaskNotification{Name: cr.Name, Result: result.GetData(), Success: result.GetSuccessful()}
 					groupID := cr.NotificationGroupID
-					status := singleton.Localizer.T("Scheduled Task Executed Failed")
-					if task.Success {
-						status = singleton.Localizer.T("Scheduled Task Executed Successfully")
-					}
-					message := fmt.Sprintf("[%s] %s, %s\n%s", status, task.Name, curServer.Name, task.Result)
+					message := singleton.FormatTaskResultNotification(task.Success, task.Name, curServer.Name, task.Result)
 					dispatchTaskNotification(pendingTaskNotifications, func() {
-						singleton.NotificationShared.SendTaskNotification(groupID, message, &curServer, task)
+						singleton.NotificationShared.SendTaskNotification(groupID, message, curServer, task)
 					})
 				}
 				singleton.DB.Model(cr).Updates(model.Cron{

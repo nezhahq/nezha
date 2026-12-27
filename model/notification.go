@@ -287,8 +287,8 @@ func (ns *NotificationServerBundle) replaceParamsInString(str string, message st
 		}
 
 		var ipv4, ipv6, validIP string
-		if ns.Server.GeoIP != nil {
-			ip := ns.Server.GeoIP.IP
+		if runtime.GeoIP != nil {
+			ip := runtime.GeoIP.IP
 			if ip.IPv4Addr != "" && ip.IPv6Addr != "" {
 				ipv4 = ip.IPv4Addr
 				ipv6 = ip.IPv6Addr

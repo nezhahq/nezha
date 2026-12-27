@@ -49,23 +49,6 @@ func (s *NezhaHandler) ReportGeoIP(ctx context.Context, report *pb.GeoIP) (*pb.G
 	if !ok || server == nil {
 		return nil, fmt.Errorf("server not found")
 	}
-	if server.EnableDDNS && joinedIP != "" && (server.GeoIP == nil || server.GeoIP.IP != geoIP.IP) {
-		if err := singleton.ServerShared.UpdateDDNS(server, &model.IP{IPv4Addr: geoIP.IP.IPv4Addr, IPv6Addr: geoIP.IP.IPv6Addr}); err != nil {
-			log.Printf("NEZHA>> Failed to update DDNS for server %d: %v", server.ID, err)
-		}
-	}
-	if server.GeoIP != nil && singleton.Conf.EnableIPChangeNotification &&
-		((singleton.Conf.Cover == model.ConfigCoverAll && !singleton.Conf.IgnoredIPNotificationServerIDs[clientID]) ||
-			(singleton.Conf.Cover == model.ConfigCoverIgnoreAll && singleton.Conf.IgnoredIPNotificationServerIDs[clientID])) &&
-		server.GeoIP.IP.Join() != "" && joinedIP != "" && server.GeoIP.IP != geoIP.IP &&
-		singleton.AllowIPChangeNotification(server) {
-		// 通知必须异步发：webhook 最长会等 10 分钟，同步发送会让这次上报超时，
-		// agent 重试后又触发一次 DDNS 更新和一条通知。频率已由上面的
-		// AllowIPChangeNotification 限制。
-		message := fmt.Sprintf("[%s] %s, %s => %s", singleton.Localizer.T("IP Changed"), server.Name,
-			singleton.IPDesensitize(server.GeoIP.IP.Join()), singleton.IPDesensitize(joinedIP))
-		go singleton.NotificationShared.SendNotification(singleton.Conf.IPChangeNotificationGroupID, message, "")
-	}
 	ip := geoIP.IP.IPv4Addr
 	if geoIP.IP.IPv6Addr != "" && (report.GetUse6() || ip == "") {
 		ip = geoIP.IP.IPv6Addr
@@ -75,9 +58,31 @@ func (s *NezhaHandler) ReportGeoIP(ctx context.Context, report *pb.GeoIP) (*pb.G
 		log.Printf("NEZHA>> geoip.Lookup: %v", err)
 	}
 	geoIP.CountryCode = location
-	server.GeoIP = &geoIP
-	if server.SetCountryCode(location) {
+	previous, countryChanged := server.SwapGeoIP(geoIP)
+	if countryChanged {
 		singleton.ServerSnapshotShared.MarkDirty(clientID)
+	}
+	if server.EnableDDNS && joinedIP != "" && (previous == nil || previous.IP != geoIP.IP) {
+		if err := singleton.ServerShared.UpdateDDNS(server, &model.IP{IPv4Addr: geoIP.IP.IPv4Addr, IPv6Addr: geoIP.IP.IPv6Addr}); err != nil {
+			log.Printf("NEZHA>> Failed to update DDNS for server %d: %v", server.ID, err)
+		}
+	}
+	if previous != nil && singleton.Conf.EnableIPChangeNotification &&
+		((singleton.Conf.Cover == model.ConfigCoverAll && !singleton.Conf.IgnoredIPNotificationServerIDs[clientID]) ||
+			(singleton.Conf.Cover == model.ConfigCoverIgnoreAll && singleton.Conf.IgnoredIPNotificationServerIDs[clientID])) &&
+		previous.IP.Join() != "" && joinedIP != "" && previous.IP != geoIP.IP &&
+		singleton.AllowIPChangeNotification(server) {
+		// 通知必须异步发：webhook 最长会等 10 分钟，同步发送会让这次上报超时，
+		// agent 重试后又触发一次 DDNS 更新和一条通知。频率已由上面的
+		// AllowIPChangeNotification 限制。
+		plain := singleton.Conf.PlainIPInNotification()
+		oldIP := singleton.NotificationIP(previous.IP, plain)
+		curServer := singleton.NotificationServer(server, server.RuntimeSnapshot())
+		// A newer report may already be visible. Use this event's own address.
+		geoIP.IP = singleton.NotificationIP(geoIP.IP, plain)
+		curServer.GeoIP = &geoIP
+		message := singleton.FormatIPChangedNotification(server.Name, oldIP.Join(), geoIP.IP.Join())
+		go singleton.NotificationShared.SendNotification(singleton.Conf.IPChangeNotificationGroupID, message, "", curServer)
 	}
 	return &pb.GeoIP{Ip: nil, CountryCode: location, DashboardBootTime: singleton.DashboardBootTime}, nil
 }

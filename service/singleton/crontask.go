@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jinzhu/copier"
-
 	"github.com/robfig/cron/v3"
 
 	"github.com/nezhahq/nezha/model"
@@ -328,6 +326,11 @@ func ManualTrigger(cr *model.Cron) {
 	CronTrigger(cr)()
 }
 
+func sendTaskOfflineNotification(cr *model.Cron, server *model.Server) {
+	snapshot := NotificationServer(server, server.RuntimeSnapshot())
+	go NotificationShared.SendNotification(cr.NotificationGroupID, FormatTaskOfflineNotification(cr.Name, snapshot.Name), "", snapshot)
+}
+
 func CronTrigger(cr *model.Cron, triggerServer ...uint64) func() {
 	crIgnoreMap := make(map[uint64]bool)
 	for _, server := range cr.Servers {
@@ -363,10 +366,7 @@ func CronTrigger(cr *model.Cron, triggerServer ...uint64) func() {
 						cronShared.revokeAlertTriggerCronResult(cr.ID, s.ID)
 					}
 				} else {
-					// 保存当前服务器状态信息
-					curServer := model.Server{}
-					copier.Copy(&curServer, s)
-					go NotificationShared.SendNotification(cr.NotificationGroupID, Localizer.Tf("[Task failed] %s: server %s is offline and cannot execute the task", cr.Name, s.Name), "", &curServer)
+					sendTaskOfflineNotification(cr, s)
 				}
 			}
 			return
@@ -403,10 +403,7 @@ func CronTrigger(cr *model.Cron, triggerServer ...uint64) func() {
 					cronShared.revokeAlertTriggerCronResult(cr.ID, s.ID)
 				}
 			} else {
-				// 保存当前服务器状态信息
-				curServer := model.Server{}
-				copier.Copy(&curServer, s)
-				go NotificationShared.SendNotification(cr.NotificationGroupID, Localizer.Tf("[Task failed] %s: server %s is offline and cannot execute the task", cr.Name, s.Name), "", &curServer)
+				sendTaskOfflineNotification(cr, s)
 			}
 		}
 	}

@@ -268,8 +268,8 @@ func filterServersForViewer(servers []*model.Server, viewerUserID uint64, viewer
 		// Snapshot only what the viewer is allowed to see.
 		runtime := server.RuntimeSnapshot()
 		var countryCode string
-		if server.GeoIP != nil {
-			countryCode = server.GeoIP.CountryCode
+		if runtime.GeoIP != nil {
+			countryCode = runtime.GeoIP.CountryCode
 		}
 		publicHost := runtime.Host
 		if publicHost != nil && !isOwnerOrAdmin {

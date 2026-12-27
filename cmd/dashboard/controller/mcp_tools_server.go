@@ -152,9 +152,9 @@ func handleServerList(c *gin.Context, raw json.RawMessage) (any, error) {
 			item.Platform = runtime.Host.Platform
 			item.Arch = runtime.Host.Arch
 		}
-		if s.GeoIP != nil {
-			item.IPv4 = s.GeoIP.IP.IPv4Addr
-			item.IPv6 = s.GeoIP.IP.IPv6Addr
+		if runtime.GeoIP != nil {
+			item.IPv4 = runtime.GeoIP.IP.IPv4Addr
+			item.IPv6 = runtime.GeoIP.IP.IPv6Addr
 		}
 		out = append(out, item)
 	}
@@ -197,7 +197,7 @@ func handleServerGet(c *gin.Context, raw json.RawMessage) (any, error) {
 		"public_note": s.PublicNote,
 		"host":        runtime.Host,
 		"state":       runtime.State,
-		"geoip":       s.GeoIP,
+		"geoip":       runtime.GeoIP,
 		"last_active": runtime.LastActive,
 	}, nil
 }
