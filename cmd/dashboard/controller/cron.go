@@ -3,6 +3,7 @@ package controller
 import (
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,9 @@ func listCron(c *gin.Context) ([]*model.Cron, error) {
 	return cr, nil
 }
 
+// cronWriteMu serializes cron writes with server deletion cleanup.
+var cronWriteMu sync.Mutex
+
 // Create new schedule task
 // @Summary Create new schedule task
 // @Security BearerAuth
@@ -45,6 +49,8 @@ func listCron(c *gin.Context) ([]*model.Cron, error) {
 // @Success 200 {object} model.CommonResponse[uint64]
 // @Router /cron [post]
 func createCron(c *gin.Context) (uint64, error) {
+	cronWriteMu.Lock()
+	defer cronWriteMu.Unlock()
 	// Scheduled commands execute autonomously; write scope cannot imply execution.
 	if tok := APITokenFromContext(c); tok != nil && !tok.HasScope(model.ScopeCronExec) {
 		return 0, singleton.Localizer.ErrorT("permission denied")
@@ -136,6 +142,8 @@ func createCron(c *gin.Context) (uint64, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /cron/{id} [patch]
 func updateCron(c *gin.Context) (any, error) {
+	cronWriteMu.Lock()
+	defer cronWriteMu.Unlock()
 	// Scheduled commands execute autonomously; write scope cannot imply execution.
 	if tok := APITokenFromContext(c); tok != nil && !tok.HasScope(model.ScopeCronExec) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
@@ -275,6 +283,8 @@ func manualTriggerCron(c *gin.Context) (any, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /batch-delete/cron [post]
 func batchDeleteCron(c *gin.Context) (any, error) {
+	cronWriteMu.Lock()
+	defer cronWriteMu.Unlock()
 	var cr []uint64
 	if err := c.ShouldBindJSON(&cr); err != nil {
 		return nil, err

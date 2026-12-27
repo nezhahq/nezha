@@ -89,17 +89,63 @@ func (c *ConfigClass) WithWriteLock(mutate func(save func() error) error) error 
 
 // updateIgnoredIPNotificationID 更新用于判断服务器ID是否属于特定服务器的map
 func (c *ConfigClass) updateIgnoredIPNotificationID() {
-	if c.IgnoredIPNotification == "" {
-		return
-	}
-
-	c.IgnoredIPNotificationServerIDs = make(map[uint64]bool)
-	for splitedID := range strings.SplitSeq(c.IgnoredIPNotification, ",") {
-		id, _ := strconv.ParseUint(splitedID, 10, 64)
-		if id > 0 {
-			c.IgnoredIPNotificationServerIDs[id] = true
+	updated := make(map[uint64]bool)
+	if c.IgnoredIPNotification != "" {
+		for splitedID := range strings.SplitSeq(c.IgnoredIPNotification, ",") {
+			id, _ := strconv.ParseUint(strings.TrimSpace(splitedID), 10, 64)
+			if id > 0 {
+				updated[id] = true
+			}
 		}
 	}
+	c.IgnoredIPNotificationServerIDs = updated
+}
+
+// RemoveIgnoredIPNotificationServers removes deleted server IDs from
+// ignored_ip_notification and refreshes the parsed lookup map.
+func (c *ConfigClass) RemoveIgnoredIPNotificationServers(deleted []uint64) error {
+	if c == nil || c.Config == nil || len(deleted) == 0 {
+		return nil
+	}
+	removed := make(map[uint64]struct{}, len(deleted))
+	for _, id := range deleted {
+		removed[id] = struct{}{}
+	}
+	return c.WithWriteLock(func(save func() error) error {
+		if c.IgnoredIPNotification == "" {
+			return nil
+		}
+		var remaining []string
+		changed := false
+		for part := range strings.SplitSeq(c.IgnoredIPNotification, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			if id, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+				if _, ok := removed[id]; ok {
+					changed = true
+					continue
+				}
+			}
+			remaining = append(remaining, trimmed)
+		}
+		if !changed {
+			return nil
+		}
+		previous := c.IgnoredIPNotification
+		c.IgnoredIPNotification = strings.Join(remaining, ",")
+		c.updateIgnoredIPNotificationID()
+		if !c.HasFilePath() {
+			return nil
+		}
+		if err := save(); err != nil {
+			c.IgnoredIPNotification = previous
+			c.updateIgnoredIPNotificationID()
+			return err
+		}
+		return nil
+	})
 }
 
 // OnlineHistoryRetentionDays returns the retention policy visible to queries and pruning.

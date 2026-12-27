@@ -163,6 +163,10 @@ type Config struct {
 	envKeys map[string]any `json:"-"`
 }
 
+func (c *Config) HasFilePath() bool {
+	return c != nil && c.filePath != ""
+}
+
 type HTTPSConf struct {
 	InsecureTLS bool   `koanf:"insecure_tls" json:"insecure_tls,omitempty"`
 	ListenPort  uint16 `koanf:"listen_port" json:"listen_port,omitempty"`

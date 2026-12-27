@@ -169,6 +169,61 @@ func (c *CronClass) Delete(idList []uint64) {
 	c.sortList()
 }
 
+// UpdateServers publishes committed server lists after servers are deleted,
+// rescheduling affected cron jobs so live triggers drop the deleted IDs, and
+// clears pending trigger authorizations for those servers.
+func (c *CronClass) UpdateServers(serversByCron map[uint64][]uint64, deletedServerIDs []uint64) {
+	if c == nil {
+		return
+	}
+	if len(deletedServerIDs) > 0 {
+		c.pendingAlertTriggerTasksMu.Lock()
+		for cronID, serverTasks := range c.pendingAlertTriggerTasks {
+			for _, serverID := range deletedServerIDs {
+				delete(serverTasks, serverID)
+			}
+			if len(serverTasks) == 0 {
+				delete(c.pendingAlertTriggerTasks, cronID)
+			}
+		}
+		c.pendingAlertTriggerTasksMu.Unlock()
+	}
+	if len(serversByCron) == 0 {
+		return
+	}
+
+	var oldJobs []cron.EntryID
+	c.listMu.Lock()
+	for id, servers := range serversByCron {
+		current := c.list[id]
+		if current == nil {
+			continue
+		}
+		next := *current
+		if len(servers) == 0 {
+			next.Servers = []uint64{}
+		} else {
+			next.Servers = slices.Clone(servers)
+		}
+		if next.TaskType == model.CronTypeCronTask && current.CronJobID != 0 && c.Cron != nil {
+			newJobID, err := c.Cron.AddFunc(next.Scheduler, CronTrigger(&next))
+			if err != nil {
+				log.Printf("NEZHA>> Failed to reschedule cron task %d after server deletion: %v", id, err)
+			} else {
+				oldJobs = append(oldJobs, current.CronJobID)
+				next.CronJobID = newJobID
+			}
+		}
+		c.list[id] = &next
+	}
+	c.listMu.Unlock()
+
+	for _, job := range oldJobs {
+		c.Cron.Remove(job)
+	}
+	c.sortList()
+}
+
 func (c *CronClass) sortList() {
 	c.listMu.RLock()
 	defer c.listMu.RUnlock()
