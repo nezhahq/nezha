@@ -251,3 +251,115 @@ func TestServiceRenameConcurrentWithGroupDeletion(t *testing.T) {
 	require.Empty(t, current.ServerGroupIDs)
 	require.Empty(t, singleton.ServiceSelectedServers(current))
 }
+
+func TestServiceGroupsAdminAndLegacyOwnerCompatibility(t *testing.T) {
+	memberReq := setupServiceGroupRequests(t)
+	db := singleton.DB
+
+	admin := &model.User{Common: model.Common{ID: 2}, Role: model.RoleAdmin}
+	member := &model.User{Common: model.Common{ID: 100}, Role: model.RoleMember}
+	singleton.UserLock.Lock()
+	singleton.UserInfoMap[2] = model.UserInfo{Role: model.RoleAdmin}
+	singleton.UserInfoMap[100] = model.UserInfo{Role: model.RoleMember}
+	singleton.UserLock.Unlock()
+
+	adminReq := func(body any, id uint64) *gin.Context {
+		c := newAlertRuleCtxWithPAT(t, admin, nil, body)
+		c.Params = gin.Params{{Key: "id", Value: strconv.FormatUint(id, 10)}}
+		return c
+	}
+
+	adminSrv := &model.Server{Common: model.Common{ID: 3, UserID: 2}, UUID: "3"}
+	legacySrv := &model.Server{Common: model.Common{ID: 4, UserID: 0}, UUID: "4"}
+	require.NoError(t, db.Create(adminSrv).Error)
+	require.NoError(t, db.Create(legacySrv).Error)
+	singleton.ServerShared.InsertForTest(adminSrv)
+	singleton.ServerShared.InsertForTest(legacySrv)
+
+	legacyGroup := model.ServerGroup{Common: model.Common{UserID: 0}, Name: "legacy"}
+	require.NoError(t, db.Create(&legacyGroup).Error)
+	require.NoError(t, db.Create(&model.ServerGroupServer{Common: model.Common{UserID: 0}, ServerGroupId: legacyGroup.ID, ServerId: legacySrv.ID}).Error)
+
+	adminGroupID, err := createServerGroup(adminReq(model.ServerGroupForm{Name: "admin", Servers: []uint64{adminSrv.ID}}, 0))
+	require.NoError(t, err)
+
+	memberGroupID, err := createServerGroup(memberReq(model.ServerGroupForm{Name: "member", Servers: []uint64{1}}, 0))
+	require.NoError(t, err)
+	singleton.InvalidateServiceGroups()
+
+	legacySvc := model.Service{
+		Common: model.Common{UserID: 0}, Name: "legacy-probe",
+		Type: model.TaskTypeTCPPing, Target: "example.invalid:80",
+		Duration: 60, Cover: model.ServiceCoverIgnoreAll,
+	}
+	require.NoError(t, db.Create(&legacySvc).Error)
+	require.NoError(t, singleton.ServiceSentinelShared.Update(&legacySvc))
+
+	adminSvcID, err := createService(adminReq(model.ServiceForm{
+		Name: "admin-probe", Type: model.TaskTypeTCPPing, Target: "example.invalid:80",
+		Duration: 60, Cover: model.ServiceCoverIgnoreAll,
+	}, 0))
+	require.NoError(t, err)
+
+	// Admin editing a legacy (user_id=0) service may bind both legacy and admin groups.
+	_, err = updateService(adminReq(model.ServiceForm{
+		Name: "legacy-probe", Type: model.TaskTypeTCPPing, Target: "example.invalid:80",
+		Duration: 60, Cover: model.ServiceCoverIgnoreAll,
+		ServerGroupIDs: []uint64{legacyGroup.ID, adminGroupID},
+	}, legacySvc.ID))
+	require.NoError(t, err)
+	liveLegacy, ok := singleton.ServiceSentinelShared.Get(legacySvc.ID)
+	require.True(t, ok)
+	require.Equal(t, map[uint64]bool{legacySrv.ID: true, adminSrv.ID: true}, singleton.ServiceSelectedServers(liveLegacy))
+	require.True(t, singleton.ServiceCoversServer(liveLegacy, legacySrv.ID))
+	require.True(t, singleton.ServiceCoversServer(liveLegacy, adminSrv.ID))
+
+	// Admin editing an admin-owned service may bind a legacy (user_id=0) group.
+	_, err = updateService(adminReq(model.ServiceForm{
+		Name: "admin-probe", Type: model.TaskTypeTCPPing, Target: "example.invalid:80",
+		Duration: 60, Cover: model.ServiceCoverIgnoreAll,
+		ServerGroupIDs: []uint64{legacyGroup.ID},
+	}, adminSvcID))
+	require.NoError(t, err)
+	liveAdmin, ok := singleton.ServiceSentinelShared.Get(adminSvcID)
+	require.True(t, ok)
+	require.True(t, singleton.ServiceCoversServer(liveAdmin, legacySrv.ID))
+
+	// Neither legacy nor admin services may bind a member-owned group.
+	_, err = updateService(adminReq(model.ServiceForm{
+		Name: "legacy-probe", Type: model.TaskTypeTCPPing, Target: "example.invalid:80",
+		Duration: 60, Cover: model.ServiceCoverIgnoreAll,
+		ServerGroupIDs: []uint64{memberGroupID},
+	}, legacySvc.ID))
+	require.EqualError(t, err, "permission denied")
+	_, err = updateService(adminReq(model.ServiceForm{
+		Name: "admin-probe", Type: model.TaskTypeTCPPing, Target: "example.invalid:80",
+		Duration: 60, Cover: model.ServiceCoverIgnoreAll,
+		ServerGroupIDs: []uint64{memberGroupID},
+	}, adminSvcID))
+	require.EqualError(t, err, "permission denied")
+
+	// Runtime helpers also ignore member groups if forced onto an admin/legacy service.
+	forced := *liveAdmin
+	forced.ServerGroupIDs = []uint64{memberGroupID}
+	require.False(t, singleton.ServiceCoversServer(&forced, 1))
+	require.Empty(t, singleton.ServiceSelectedServers(&forced))
+
+	// Members still cannot bind legacy or admin groups, only their own.
+	memberSvcReq := func(groupIDs []uint64) *gin.Context {
+		return newAlertRuleCtxWithPAT(t, member, nil, model.ServiceForm{
+			Name: "member-probe", Type: model.TaskTypeTCPPing, Target: "example.invalid:80",
+			Duration: 60, Cover: model.ServiceCoverIgnoreAll,
+			ServerGroupIDs: groupIDs,
+		})
+	}
+	_, err = createService(memberSvcReq([]uint64{legacyGroup.ID}))
+	require.EqualError(t, err, "permission denied")
+	_, err = createService(memberSvcReq([]uint64{adminGroupID}))
+	require.EqualError(t, err, "permission denied")
+	memberSvcID, err := createService(memberSvcReq([]uint64{memberGroupID}))
+	require.NoError(t, err)
+	liveMember, ok := singleton.ServiceSentinelShared.Get(memberSvcID)
+	require.True(t, ok)
+	require.True(t, singleton.ServiceCoversServer(liveMember, 1))
+}

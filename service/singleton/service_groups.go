@@ -60,6 +60,18 @@ func activeServiceMember(owner uint64, row model.ServerGroupServer) bool {
 	return row.InForce(server) && (owner == server.GetUserID() || model.OwnerIsAdminLookup != nil && model.OwnerIsAdminLookup(owner))
 }
 
+// ServiceCanUseServerGroup reports whether a service owned by serviceOwner may
+// bind a server group owned by groupOwner. Members can only bind their own
+// groups, and administrator services (including legacy user_id=0 rows) can
+// only bind administrator-owned groups (including legacy user_id=0 rows) so a
+// member cannot expand an administrator's service by editing their own group.
+func ServiceCanUseServerGroup(serviceOwner, groupOwner uint64) bool {
+	if groupOwner == serviceOwner {
+		return true
+	}
+	return userIsAdmin(serviceOwner) && userIsAdmin(groupOwner)
+}
+
 // ServiceSelectedServers is the union of explicit targets and live groups.
 // For a static service the caller can iterate the existing read-only map.
 func ServiceSelectedServers(service *model.Service) map[uint64]bool {
@@ -71,7 +83,7 @@ func ServiceSelectedServers(service *model.Service) map[uint64]bool {
 	index := serviceGroupIndex()
 	for _, id := range service.ServerGroupIDs {
 		group := index[id]
-		if group.owner != service.UserID {
+		if !ServiceCanUseServerGroup(service.UserID, group.owner) {
 			continue
 		}
 		for serverID, row := range group.members {
@@ -98,7 +110,7 @@ func ServiceCoversServer(service *model.Service, serverID uint64) bool {
 		index := serviceGroupIndex()
 		for _, id := range service.ServerGroupIDs {
 			group := index[id]
-			if row, ok := group.members[serverID]; ok && group.owner == service.UserID && activeServiceMember(service.UserID, row) {
+			if row, ok := group.members[serverID]; ok && ServiceCanUseServerGroup(service.UserID, group.owner) && activeServiceMember(service.UserID, row) {
 				return true
 			}
 		}
