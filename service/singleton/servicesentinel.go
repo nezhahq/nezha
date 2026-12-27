@@ -1153,7 +1153,13 @@ func notifyCheck(r *ReportData, m map[uint64]*model.Server,
 	isNeedSendNotification := ss.Notify && (lastStatus != 0 || stateCode == StatusDown)
 	if isNeedSendNotification && reporterServer != nil {
 		notificationGroupID := ss.NotificationGroupID
-		notificationMsg := FormatServiceStateNotification(ss.Name, stateCode, reporterServer.Name, upPercent, hasStats, mh.Delay, mh.Data)
+		// Successful HTTPS results carry certificate metadata, not an error.
+		// The aggregate service status alone does not tell us if this probe failed.
+		var probeErr string
+		if !mh.Successful {
+			probeErr = mh.Data
+		}
+		notificationMsg := FormatServiceStateNotification(ss.Name, stateCode, reporterServer.Name, upPercent, hasStats, mh.Delay, probeErr)
 		muteLabel := fmt.Sprintf("%s:%d:%d", NotificationMuteLabel.ServiceStateChanged(mh.GetId()), stateCode, stateEpoch)
 
 		NotificationShared.SendServiceState(mh.GetId(), notificationGroupID, notificationMsg, muteLabel, serverExtForNotification(reporterServer)...)

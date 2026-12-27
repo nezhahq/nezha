@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-26 15:58+0000\n"
+"POT-Creation-Date: 2026-12-27 03:48+0000\n"
 "PO-Revision-Date: 2025-01-31 07:10+0000\n"
 "Last-Translator: UUBulb <uub@kuzu.uk>\n"
 "Language-Team: Chinese (Simplified Han script) <https://hosted.weblate.org/"
@@ -632,147 +632,147 @@ msgstr "无法删除自己"
 msgid "timeout: stream endpoints not established"
 msgstr "超时：数据流两端未建立连接"
 
-#: service/singleton/crontask.go:114
+#: service/singleton/crontask.go:112
 msgid "Tasks failed to register: ["
 msgstr "注册失败的任务：["
 
-#: service/singleton/crontask.go:122
+#: service/singleton/crontask.go:120
 msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr "] 这些任务将无法正常执行,请进入后台重新修改保存。"
 
-#: service/singleton/notification_format.go:44
+#: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr "告警"
 
-#: service/singleton/notification_format.go:47
+#: service/singleton/notification_format.go:64
 msgid "Resolved"
 msgstr "恢复"
 
-#: service/singleton/notification_format.go:58
-#: service/singleton/notification_format.go:157
-#: service/singleton/notification_format.go:170
+#: service/singleton/notification_format.go:75
+#: service/singleton/notification_format.go:186
+#: service/singleton/notification_format.go:199
 #, c-format
 msgid "Server: %s"
 msgstr "服务器：%s"
 
-#: service/singleton/notification_format.go:63
+#: service/singleton/notification_format.go:80
 #, c-format
 msgid "IP: %s"
 msgstr "IP：%s"
 
-#: service/singleton/notification_format.go:76
-#: service/singleton/notification_format.go:97
-#: service/singleton/notification_format.go:113
+#: service/singleton/notification_format.go:93
+#: service/singleton/notification_format.go:114
+#: service/singleton/notification_format.go:142
 #, c-format
 msgid "Reporter: %s"
 msgstr "探测节点：%s"
 
-#: service/singleton/notification_format.go:80
+#: service/singleton/notification_format.go:97
 #, c-format
 msgid "Availability: %d%% | Latency: %.2f ms"
 msgstr "可用率：%d%% | 延迟：%.2f ms"
 
-#: service/singleton/notification_format.go:82
+#: service/singleton/notification_format.go:99
 #, c-format
 msgid "Availability: %d%%"
 msgstr "可用率：%d%%"
 
-#: service/singleton/notification_format.go:84
+#: service/singleton/notification_format.go:101
 #, c-format
 msgid "Latency: %.2f ms"
 msgstr "延迟：%.2f ms"
 
-#: service/singleton/notification_format.go:87
-#: service/singleton/notification_format.go:116
+#: service/singleton/notification_format.go:104
+#: service/singleton/notification_format.go:145
 #, c-format
 msgid "Error: %s"
 msgstr "错误信息：%s"
 
-#: service/singleton/notification_format.go:94
+#: service/singleton/notification_format.go:111
 msgid "Latency"
 msgstr "延迟告警"
 
-#: service/singleton/notification_format.go:100
+#: service/singleton/notification_format.go:129
 #, c-format
-msgid "Latency: %.2f ms > %.2f ms"
-msgstr "延迟：%.2f ms > %.2f ms"
+msgid "Latency: %s ms > %s ms"
+msgstr "延迟：%s ms > %s ms"
 
-#: service/singleton/notification_format.go:102
+#: service/singleton/notification_format.go:131
 #, c-format
-msgid "Latency: %.2f ms < %.2f ms"
-msgstr "延迟：%.2f ms < %.2f ms"
+msgid "Latency: %s ms < %s ms"
+msgstr "延迟：%s ms < %s ms"
 
-#: service/singleton/notification_format.go:110
+#: service/singleton/notification_format.go:139
 msgid "Failed to fetch certificate info"
 msgstr "获取证书信息失败"
 
-#: service/singleton/notification_format.go:124
+#: service/singleton/notification_format.go:153
 msgid "The TLS certificate will expire within seven days"
 msgstr "TLS 证书将在 7 天内过期"
 
-#: service/singleton/notification_format.go:125
+#: service/singleton/notification_format.go:154
 #, c-format
 msgid "Expires at: %s"
 msgstr "过期时间：%s"
 
-#: service/singleton/notification_format.go:132
+#: service/singleton/notification_format.go:161
 msgid "TLS certificate changed"
 msgstr "TLS 证书已变更"
 
-#: service/singleton/notification_format.go:133
+#: service/singleton/notification_format.go:162
 #, c-format
 msgid "Old: %s (%s)"
 msgstr "旧证书：%s（%s）"
 
-#: service/singleton/notification_format.go:134
+#: service/singleton/notification_format.go:163
 #, c-format
 msgid "New: %s (%s)"
 msgstr "新证书：%s（%s）"
 
-#: service/singleton/notification_format.go:140
+#: service/singleton/notification_format.go:169
 msgid "IP Changed"
 msgstr "IP 变更"
 
-#: service/singleton/notification_format.go:141
+#: service/singleton/notification_format.go:170
 #, c-format
 msgid "Old IP: %s"
 msgstr "原 IP：%s"
 
-#: service/singleton/notification_format.go:142
+#: service/singleton/notification_format.go:171
 #, c-format
 msgid "New IP: %s"
 msgstr "新 IP：%s"
 
-#: service/singleton/notification_format.go:148
+#: service/singleton/notification_format.go:177
 msgid "Scheduled Task Executed Failed"
 msgstr "计划任务执行失败"
 
-#: service/singleton/notification_format.go:151
+#: service/singleton/notification_format.go:180
 msgid "Scheduled Task Executed Successfully"
 msgstr "计划任务执行成功"
 
-#: service/singleton/notification_format.go:167
+#: service/singleton/notification_format.go:196
 msgid "Task Failed"
 msgstr "任务失败"
 
-#: service/singleton/notification_format.go:172
+#: service/singleton/notification_format.go:201
 msgid "Reason: server is offline and cannot execute the task"
 msgstr "原因：服务器离线，无法执行任务"
 
-#: service/singleton/servicesentinel.go:1198
+#: service/singleton/servicesentinel.go:1202
 msgid "No Data"
 msgstr "无数据"
 
-#: service/singleton/servicesentinel.go:1200
+#: service/singleton/servicesentinel.go:1204
 msgid "Good"
 msgstr "正常"
 
-#: service/singleton/servicesentinel.go:1202
+#: service/singleton/servicesentinel.go:1206
 msgid "Low Availability"
 msgstr "低可用"
 
-#: service/singleton/servicesentinel.go:1204
+#: service/singleton/servicesentinel.go:1208
 msgid "Down"
 msgstr "故障"
 
@@ -789,6 +789,14 @@ msgid ""
 msgstr ""
 "无法删除所选用户。相关资源包括 %d 台服务器、%d 个定时任务、%d 项待完成的转"
 "移。请先完成或取消转移，转出服务器并移除定时任务。"
+
+#, c-format
+#~ msgid "Latency: %.2f ms > %.2f ms"
+#~ msgstr "延迟：%.2f ms > %.2f ms"
+
+#, c-format
+#~ msgid "Latency: %.2f ms < %.2f ms"
+#~ msgstr "延迟：%.2f ms < %.2f ms"
 
 #, c-format
 #~ msgid "[Task failed] %s: server %s is offline and cannot execute the task"

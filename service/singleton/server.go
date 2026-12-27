@@ -331,8 +331,10 @@ func (c *ServerClass) UpdateDDNS(server *model.Server, ip *model.IP) error {
 	// 地址未知时不能发起更新。服务器的地址只存在内存里：面板重启后、agent 离线时
 	// 都是空的，而 DDNS 更新把“地址为空”当成“删除这条记录”。以前在这个窗口里保存
 	// 一次服务器，正常机器的 A / AAAA 记录就被删掉了。
-	if ip == nil && server.GeoIP != nil {
-		ip = &server.GeoIP.IP
+	if ip == nil {
+		if geo := server.RuntimeSnapshot().GeoIP; geo != nil {
+			ip = &geo.IP
+		}
 	}
 	if ip == nil || (ip.IPv4Addr == "" && ip.IPv6Addr == "") {
 		return nil

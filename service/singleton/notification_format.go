@@ -2,26 +2,43 @@ package singleton
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
-	"github.com/jinzhu/copier"
-
 	"github.com/nezhahq/nezha/model"
+	"github.com/nezhahq/nezha/pkg/utils"
 )
 
-func copyServerForNotification(server *model.Server) *model.Server {
-	if server == nil {
-		return nil
+// NotificationServer keeps only template inputs. In particular it must not
+// share the live runtime holder: recipients and retries render independently.
+func NotificationServer(server *model.Server, snapshot model.RuntimeSnapshot) *model.Server {
+	return &model.Server{
+		Common: model.Common{ID: server.ID}, Name: server.Name,
+		Host: snapshot.Host, State: snapshot.State, GeoIP: snapshot.GeoIP,
 	}
-	var curServer model.Server
-	copier.Copy(&curServer, server)
-	return &curServer
+}
+
+// NotificationIP applies one visibility decision to both the message and
+// its address placeholders, without modifying the Agent's reported address.
+func NotificationIP(ip model.IP, plain bool) model.IP {
+	if plain {
+		return ip
+	}
+	masked := model.IP{IPv4Addr: utils.IPDesensitize(ip.IPv4Addr), IPv6Addr: utils.IPDesensitize(ip.IPv6Addr)}
+	// Short compressed addresses (e.g. ::1) may have no middle groups to mask.
+	if ip.IPv6Addr != "" && masked.IPv6Addr == ip.IPv6Addr {
+		masked.IPv6Addr = "****"
+	}
+	return masked
 }
 
 func serverExtForNotification(server *model.Server) []*model.Server {
-	copied := copyServerForNotification(server)
-	if copied == nil {
+	if server == nil {
 		return nil
+	}
+	copied := NotificationServer(server, server.RuntimeSnapshot())
+	if copied.GeoIP != nil {
+		copied.GeoIP.IP = NotificationIP(copied.GeoIP.IP, Conf.PlainIPInNotification())
 	}
 	return []*model.Server{copied}
 }
@@ -96,10 +113,22 @@ func FormatServiceLatencyNotification(serviceName, reporterName string, delay, t
 	if reporterName != "" {
 		lines = append(lines, Localizer.Tf("Reporter: %s", reporterName))
 	}
+	measured, limit := fmt.Sprintf("%.2f", delay), fmt.Sprintf("%.2f", threshold)
+	if measured == limit && delay != threshold {
+		// Increase precision only where rounding would hide the crossing.
+		precise := func(value float32, rounded string) string {
+			exact := strconv.FormatFloat(float64(value), 'f', -1, 32)
+			if _, fraction, _ := strings.Cut(exact, "."); len(fraction) > 2 {
+				return exact
+			}
+			return rounded
+		}
+		measured, limit = precise(delay, measured), precise(threshold, limit)
+	}
 	if tooHigh {
-		lines = append(lines, Localizer.Tf("Latency: %.2f ms > %.2f ms", delay, threshold))
+		lines = append(lines, Localizer.Tf("Latency: %s ms > %s ms", measured, limit))
 	} else {
-		lines = append(lines, Localizer.Tf("Latency: %.2f ms < %.2f ms", delay, threshold))
+		lines = append(lines, Localizer.Tf("Latency: %s ms < %s ms", measured, limit))
 	}
 	return strings.Join(lines, "\n")
 }

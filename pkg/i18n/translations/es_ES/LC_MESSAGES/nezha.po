@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-26 15:58+0000\n"
+"POT-Creation-Date: 2026-12-27 03:48+0000\n"
 "PO-Revision-Date: 2025-03-28 20:02+0000\n"
 "Last-Translator: Andres Pava <hola@andrespava.com>\n"
 "Language-Team: Spanish <https://hosted.weblate.org/projects/nezha/nezha-"
@@ -632,149 +632,149 @@ msgstr "no puedes eliminarte a ti mismo"
 msgid "timeout: stream endpoints not established"
 msgstr ""
 
-#: service/singleton/crontask.go:114
+#: service/singleton/crontask.go:112
 msgid "Tasks failed to register: ["
 msgstr "Las tareas no se pudieron registrar: ["
 
-#: service/singleton/crontask.go:122
+#: service/singleton/crontask.go:120
 msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr ""
 "] Estas tareas no se ejecutarán correctamente. Corríjalas en el dashboard de "
 "administración."
 
-#: service/singleton/notification_format.go:44
+#: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr "Incidente"
 
-#: service/singleton/notification_format.go:47
+#: service/singleton/notification_format.go:64
 msgid "Resolved"
 msgstr "Resuelto"
 
-#: service/singleton/notification_format.go:58
-#: service/singleton/notification_format.go:157
-#: service/singleton/notification_format.go:170
+#: service/singleton/notification_format.go:75
+#: service/singleton/notification_format.go:186
+#: service/singleton/notification_format.go:199
 #, c-format
 msgid "Server: %s"
-msgstr ""
-
-#: service/singleton/notification_format.go:63
-#, c-format
-msgid "IP: %s"
-msgstr ""
-
-#: service/singleton/notification_format.go:76
-#: service/singleton/notification_format.go:97
-#: service/singleton/notification_format.go:113
-#, c-format
-msgid "Reporter: %s"
-msgstr ""
+msgstr "Servidor: %s"
 
 #: service/singleton/notification_format.go:80
 #, c-format
-msgid "Availability: %d%% | Latency: %.2f ms"
-msgstr ""
+msgid "IP: %s"
+msgstr "IP: %s"
 
-#: service/singleton/notification_format.go:82
+#: service/singleton/notification_format.go:93
+#: service/singleton/notification_format.go:114
+#: service/singleton/notification_format.go:142
+#, c-format
+msgid "Reporter: %s"
+msgstr "Reportado por: %s"
+
+#: service/singleton/notification_format.go:97
+#, c-format
+msgid "Availability: %d%% | Latency: %.2f ms"
+msgstr "Disponibilidad: %d%% | Latencia: %.2f ms"
+
+#: service/singleton/notification_format.go:99
 #, c-format
 msgid "Availability: %d%%"
-msgstr ""
+msgstr "Disponibilidad: %d%%"
 
-#: service/singleton/notification_format.go:84
+#: service/singleton/notification_format.go:101
 #, c-format
 msgid "Latency: %.2f ms"
-msgstr ""
+msgstr "Latencia: %.2f ms"
 
-#: service/singleton/notification_format.go:87
-#: service/singleton/notification_format.go:116
+#: service/singleton/notification_format.go:104
+#: service/singleton/notification_format.go:145
 #, c-format
 msgid "Error: %s"
-msgstr ""
+msgstr "Error: %s"
 
-#: service/singleton/notification_format.go:94
+#: service/singleton/notification_format.go:111
 msgid "Latency"
-msgstr ""
+msgstr "Latencia"
 
-#: service/singleton/notification_format.go:100
+#: service/singleton/notification_format.go:129
 #, c-format
-msgid "Latency: %.2f ms > %.2f ms"
-msgstr ""
+msgid "Latency: %s ms > %s ms"
+msgstr "Latencia: %s ms > %s ms"
 
-#: service/singleton/notification_format.go:102
+#: service/singleton/notification_format.go:131
 #, c-format
-msgid "Latency: %.2f ms < %.2f ms"
-msgstr ""
+msgid "Latency: %s ms < %s ms"
+msgstr "Latencia: %s ms < %s ms"
 
-#: service/singleton/notification_format.go:110
+#: service/singleton/notification_format.go:139
 msgid "Failed to fetch certificate info"
-msgstr ""
+msgstr "No se pudo obtener la información del certificado"
 
-#: service/singleton/notification_format.go:124
+#: service/singleton/notification_format.go:153
 msgid "The TLS certificate will expire within seven days"
-msgstr ""
+msgstr "El certificado TLS caducará en los próximos siete días"
 
-#: service/singleton/notification_format.go:125
+#: service/singleton/notification_format.go:154
 #, c-format
 msgid "Expires at: %s"
-msgstr ""
+msgstr "Caduca el: %s"
 
-#: service/singleton/notification_format.go:132
+#: service/singleton/notification_format.go:161
 msgid "TLS certificate changed"
-msgstr ""
+msgstr "El certificado TLS ha cambiado"
 
-#: service/singleton/notification_format.go:133
+#: service/singleton/notification_format.go:162
 #, c-format
 msgid "Old: %s (%s)"
-msgstr ""
+msgstr "Anterior: %s (%s)"
 
-#: service/singleton/notification_format.go:134
+#: service/singleton/notification_format.go:163
 #, c-format
 msgid "New: %s (%s)"
-msgstr ""
+msgstr "Nuevo: %s (%s)"
 
-#: service/singleton/notification_format.go:140
+#: service/singleton/notification_format.go:169
 msgid "IP Changed"
 msgstr "IP cambiada"
 
-#: service/singleton/notification_format.go:141
+#: service/singleton/notification_format.go:170
 #, c-format
 msgid "Old IP: %s"
-msgstr ""
+msgstr "IP anterior: %s"
 
-#: service/singleton/notification_format.go:142
+#: service/singleton/notification_format.go:171
 #, c-format
 msgid "New IP: %s"
-msgstr ""
+msgstr "IP nueva: %s"
 
-#: service/singleton/notification_format.go:148
+#: service/singleton/notification_format.go:177
 msgid "Scheduled Task Executed Failed"
 msgstr "falló la ejecución de la tarea programada"
 
-#: service/singleton/notification_format.go:151
+#: service/singleton/notification_format.go:180
 msgid "Scheduled Task Executed Successfully"
 msgstr "tarea programada ejecutada con éxito"
 
-#: service/singleton/notification_format.go:167
+#: service/singleton/notification_format.go:196
 msgid "Task Failed"
-msgstr ""
+msgstr "Tarea fallida"
 
-#: service/singleton/notification_format.go:172
+#: service/singleton/notification_format.go:201
 msgid "Reason: server is offline and cannot execute the task"
-msgstr ""
+msgstr "Motivo: el servidor está fuera de línea y no puede ejecutar la tarea"
 
-#: service/singleton/servicesentinel.go:1198
+#: service/singleton/servicesentinel.go:1202
 msgid "No Data"
 msgstr "Sin datos"
 
-#: service/singleton/servicesentinel.go:1200
+#: service/singleton/servicesentinel.go:1204
 msgid "Good"
 msgstr "Bueno"
 
-#: service/singleton/servicesentinel.go:1202
+#: service/singleton/servicesentinel.go:1206
 msgid "Low Availability"
 msgstr "Baja disponibilidad"
 
-#: service/singleton/servicesentinel.go:1204
+#: service/singleton/servicesentinel.go:1208
 msgid "Down"
 msgstr "Fallo"
 
