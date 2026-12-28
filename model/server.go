@@ -134,10 +134,55 @@ type serverRuntimeHolder struct {
 	// revision changes whenever host, state or the transfer snapshots change,
 	// so a persisted snapshot taken earlier never overwrites a later one.
 	revision uint64
+	// pendingLowerBootTime tracks one rejected lower boot_time so a
+	// consecutive matching report can confirm a backward NTP step instead of
+	// keeping Host permanently locked as stale.
+	pendingLowerBootTime uint64
 	// countryCode is the country of the Agent's address. It is kept here, not
 	// only in Server.GeoIP, so that a snapshot reads it consistently with its
 	// revision.
 	countryCode string
+}
+
+const (
+	hostBootTimeFutureTolerance      = 5 * time.Minute
+	hostBootTimeClockStepJitter      = 2
+	hostBootTimeUptimeMatchTolerance = 30
+	hostBootTimeActiveReportWindow   = 2 * time.Minute
+	hostBootTimeWallClockEpoch       = 946684800 // 2000-01-01T00:00:00Z
+)
+
+func absDiffUint64(a, b uint64) uint64 {
+	if a >= b {
+		return a - b
+	}
+	return b - a
+}
+
+func isPlausibleForwardClockAdjustment(holder *serverRuntimeHolder, host *Host, createdAt time.Time) bool {
+	if createdAt.Unix() < hostBootTimeWallClockEpoch {
+		return false
+	}
+	if !holder.reporting || holder.state == nil || holder.state.Uptime == 0 || holder.lastActive.IsZero() {
+		return false
+	}
+	if createdAt.Before(holder.lastActive) || createdAt.Sub(holder.lastActive) > hostBootTimeActiveReportWindow {
+		return false
+	}
+	maxPlausible := uint64(createdAt.Add(hostBootTimeFutureTolerance).Unix())
+	if host.BootTime > maxPlausible {
+		return false
+	}
+	if host.BootTime-holder.host.BootTime <= hostBootTimeClockStepJitter {
+		return true
+	}
+	lastActiveUnix := holder.lastActive.Unix()
+	if lastActiveUnix <= 0 || holder.state.Uptime >= uint64(lastActiveUnix) {
+		return false
+	}
+	estimatedBoot := uint64(lastActiveUnix) - holder.state.Uptime
+	return absDiffUint64(host.BootTime, estimatedBoot) <= hostBootTimeUptimeMatchTolerance &&
+		absDiffUint64(holder.host.BootTime, estimatedBoot) > hostBootTimeUptimeMatchTolerance
 }
 
 type StateStreamLease struct {
@@ -154,13 +199,14 @@ type RuntimeHandle struct {
 }
 
 type HostReportResult struct {
-	ServerID uint64
-	UUID     string
-	Applied  bool
-	Initial  bool
-	Equal    bool
-	Stale    bool
-	Restart  bool
+	ServerID      uint64
+	UUID          string
+	Applied       bool
+	Initial       bool
+	Equal         bool
+	Stale         bool
+	ClockAdjusted bool
+	Restart       bool
 	// HostChanged reports whether the stored host information changed, so
 	// that it has to be persisted again.
 	HostChanged bool
@@ -202,6 +248,7 @@ func (handle RuntimeHandle) ApplyHostReportWithRuntime(host *Host, createdAt tim
 	}
 	result := HostReportResult{ServerID: canonical.ID, UUID: canonical.UUID}
 	if holder.host == nil {
+		holder.pendingLowerBootTime = 0
 		holder.host = cloneHost(host)
 		canonical.Host = cloneHost(host)
 		holder.revision = NextServerSnapshotRevision()
@@ -211,10 +258,29 @@ func (handle RuntimeHandle) ApplyHostReportWithRuntime(host *Host, createdAt tim
 		return result, nil
 	}
 	if host.BootTime < holder.host.BootTime {
+		futurePoisoned := false
+		if createdAt.Unix() >= hostBootTimeWallClockEpoch {
+			maxPlausible := uint64(createdAt.Add(hostBootTimeFutureTolerance).Unix())
+			futurePoisoned = holder.host.BootTime > maxPlausible && host.BootTime <= maxPlausible
+		}
+		consecutiveLower := holder.pendingLowerBootTime != 0 &&
+			absDiffUint64(host.BootTime, holder.pendingLowerBootTime) <= hostBootTimeClockStepJitter
+		if futurePoisoned || consecutiveLower {
+			holder.pendingLowerBootTime = 0
+			holder.host = cloneHost(host)
+			canonical.Host = cloneHost(host)
+			holder.revision = NextServerSnapshotRevision()
+			result.Applied = true
+			result.ClockAdjusted = true
+			result.HostChanged = true
+			return result, nil
+		}
+		holder.pendingLowerBootTime = host.BootTime
 		result.Stale = true
 		return result, nil
 	}
 	if host.BootTime == holder.host.BootTime {
+		holder.pendingLowerBootTime = 0
 		if !reflect.DeepEqual(holder.host, host) {
 			holder.revision = NextServerSnapshotRevision()
 			result.HostChanged = true
@@ -223,6 +289,16 @@ func (handle RuntimeHandle) ApplyHostReportWithRuntime(host *Host, createdAt tim
 		canonical.Host = cloneHost(host)
 		result.Applied = true
 		result.Equal = true
+		return result, nil
+	}
+	holder.pendingLowerBootTime = 0
+	if isPlausibleForwardClockAdjustment(holder, host, createdAt) {
+		holder.host = cloneHost(host)
+		canonical.Host = cloneHost(host)
+		holder.revision = NextServerSnapshotRevision()
+		result.Applied = true
+		result.ClockAdjusted = true
+		result.HostChanged = true
 		return result, nil
 	}
 	result.Restart = true
