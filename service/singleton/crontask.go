@@ -84,6 +84,14 @@ func NewCronClass() *CronClass {
 
 	var sortedList []*model.Cron
 	DB.Find(&sortedList)
+	registry := &CronClass{
+		class: class[uint64, *model.Cron]{
+			list:       list,
+			sortedList: sortedList,
+		},
+		Cron:                     cronx,
+		pendingAlertTriggerTasks: make(map[uint64]map[uint64][]time.Time),
+	}
 
 	var err error
 	var notificationGroupList []uint64
@@ -100,7 +108,7 @@ func NewCronClass() *CronClass {
 		}
 		// 注册计划任务
 		if err == nil {
-			cron.CronJobID, err = cronx.AddFunc(cron.Scheduler, CronTrigger(cron))
+			cron.CronJobID, err = cronx.AddFunc(cron.Scheduler, func() { registry.RunScheduled(cron) })
 		}
 		if err == nil {
 			list[cron.ID] = cron
@@ -122,14 +130,7 @@ func NewCronClass() *CronClass {
 	}
 	cronx.Start()
 
-	return &CronClass{
-		class: class[uint64, *model.Cron]{
-			list:       list,
-			sortedList: sortedList,
-		},
-		Cron:                     cronx,
-		pendingAlertTriggerTasks: make(map[uint64]map[uint64][]time.Time),
-	}
+	return registry
 }
 
 func (c *CronClass) Update(cr *model.Cron) {
@@ -169,9 +170,18 @@ func (c *CronClass) Delete(idList []uint64) {
 	c.sortList()
 }
 
-// UpdateServers publishes committed server lists after servers are deleted,
-// rescheduling affected cron jobs so live triggers drop the deleted IDs, and
-// clears pending trigger authorizations for those servers.
+// RunScheduled resolves the latest targets without resetting an @every
+// interval. A callback queued before a task edit or deletion must not run a
+// replacement command on the previous schedule.
+func (c *CronClass) RunScheduled(registered *model.Cron) {
+	current, ok := c.Get(registered.ID)
+	if !ok || current.CronJobID != registered.CronJobID {
+		return
+	}
+	CronTrigger(current)()
+}
+
+// UpdateServers replaces the published targets, preserving registered jobs.
 func (c *CronClass) UpdateServers(serversByCron map[uint64][]uint64, deletedServerIDs []uint64) {
 	if c == nil {
 		return
@@ -192,7 +202,6 @@ func (c *CronClass) UpdateServers(serversByCron map[uint64][]uint64, deletedServ
 		return
 	}
 
-	var oldJobs []cron.EntryID
 	c.listMu.Lock()
 	for id, servers := range serversByCron {
 		current := c.list[id]
@@ -205,22 +214,10 @@ func (c *CronClass) UpdateServers(serversByCron map[uint64][]uint64, deletedServ
 		} else {
 			next.Servers = slices.Clone(servers)
 		}
-		if next.TaskType == model.CronTypeCronTask && current.CronJobID != 0 && c.Cron != nil {
-			newJobID, err := c.Cron.AddFunc(next.Scheduler, CronTrigger(&next))
-			if err != nil {
-				log.Printf("NEZHA>> Failed to reschedule cron task %d after server deletion: %v", id, err)
-			} else {
-				oldJobs = append(oldJobs, current.CronJobID)
-				next.CronJobID = newJobID
-			}
-		}
 		c.list[id] = &next
 	}
 	c.listMu.Unlock()
 
-	for _, job := range oldJobs {
-		c.Cron.Remove(job)
-	}
 	c.sortList()
 }
 

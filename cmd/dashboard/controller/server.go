@@ -220,6 +220,11 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 		return nil, batchDeleteError(err)
 	}
 
+	// Retire targets before dropping their exclusions. Keep the resource
+	// writers locked until they can only validate against the new server set.
+	singleton.ServerTransferShared.OnServersDeleted(deleted)
+	singleton.ServerShared.Delete(deleted)
+	singleton.InvalidateServiceGroups()
 	if len(serviceSkipServers) > 0 && singleton.ServiceSentinelShared != nil {
 		singleton.ServiceSentinelShared.UpdateSkipServers(serviceSkipServers)
 	}
@@ -235,16 +240,6 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 		singleton.DB.Unscoped().Delete(&model.Transfer{}, "server_id in (?)", deleted)
 	}
 
-	// Cancel any in-flight transfers BEFORE the in-memory ServerShared
-	// entry is dropped: the order shortens the window in which a
-	// concurrent Retry/Register could install a fresh pending entry for
-	// the same serverID and have it wiped by the cleanup. The
-	// transferID-guarded delete inside OnServersDeleted is the
-	// authoritative protection against that race; the ordering here is
-	// belt and braces.
-	singleton.InvalidateServiceGroups()
-	singleton.ServerTransferShared.OnServersDeleted(deleted)
-	singleton.ServerShared.Delete(deleted)
 	singleton.DeleteServerSnapshots(deleted)
 	if err := singleton.Conf.RemoveIgnoredIPNotificationServers(deleted); err != nil {
 		log.Printf("NEZHA>> Failed to remove deleted servers from ignored_ip_notification: %v", err)

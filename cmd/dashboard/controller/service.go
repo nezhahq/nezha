@@ -645,11 +645,11 @@ func createService(c *gin.Context) (uint64, error) {
 	if err := checkTriggerTaskReferences(c, nil, m.FailTriggerTasks, m.RecoverTriggerTasks); err != nil {
 		return 0, err
 	}
+	serviceWriteMu.Lock()
+	defer serviceWriteMu.Unlock()
 	if err := normalizeServiceReferences(c, &m, nil); err != nil {
 		return 0, err
 	}
-	serviceWriteMu.Lock()
-	defer serviceWriteMu.Unlock()
 	if err := validateServers(c, &m); err != nil {
 		return 0, err
 	}

@@ -3,6 +3,7 @@ package singleton
 import (
 	"errors"
 	"log"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -184,20 +185,36 @@ func (c *ConfigClass) CommitAutoHistoryRetention(days int, persist func(days int
 }
 
 // SettingsSnapshot copies response fields without copying the retention mutex.
-func (c *ConfigClass) SettingsSnapshot() model.Setting {
-	c.frontendSelectionMu.RLock()
-	defer c.frontendSelectionMu.RUnlock()
-	c.natDomainPolicyMu.RLock()
-	defer c.natDomainPolicyMu.RUnlock()
-	c.onlineHistoryRetentionMu.RLock()
-	defer c.onlineHistoryRetentionMu.RUnlock()
-	return model.Setting{
-		NATMemberDomains:               append([]string(nil), c.NATMemberDomains...),
-		ConfigForGuests:                c.ConfigForGuests,
-		ConfigDashboard:                c.ConfigDashboard,
-		IgnoredIPNotificationServerIDs: c.IgnoredIPNotificationServerIDs,
-		Oauth2Providers:                c.Oauth2Providers,
-	}
+func (c *ConfigClass) SettingsSnapshot() (settings model.Setting) {
+	c.WithReadLock(func() {
+		c.frontendSelectionMu.RLock()
+		defer c.frontendSelectionMu.RUnlock()
+		c.natDomainPolicyMu.RLock()
+		defer c.natDomainPolicyMu.RUnlock()
+		c.onlineHistoryRetentionMu.RLock()
+		defer c.onlineHistoryRetentionMu.RUnlock()
+		settings = model.Setting{
+			NATMemberDomains:               append([]string(nil), c.NATMemberDomains...),
+			ConfigForGuests:                c.ConfigForGuests,
+			ConfigDashboard:                c.ConfigDashboard,
+			IgnoredIPNotificationServerIDs: maps.Clone(c.IgnoredIPNotificationServerIDs),
+			Oauth2Providers:                c.Oauth2Providers,
+		}
+	})
+	return settings
+}
+
+// IPChangeNotification reads the target selection, group and visibility
+// together. No settings lock is held while delivering the notification.
+func (c *ConfigClass) IPChangeNotification(serverID uint64) (groupID uint64, plain, notify bool) {
+	c.WithReadLock(func() {
+		listed := c.IgnoredIPNotificationServerIDs[serverID]
+		notify = c.EnableIPChangeNotification && ((c.Cover == model.ConfigCoverAll && !listed) ||
+			(c.Cover == model.ConfigCoverIgnoreAll && listed))
+		groupID = c.IPChangeNotificationGroupID
+		plain = c.EnablePlainIPInNotification
+	})
+	return groupID, plain, notify
 }
 
 func (c *ConfigClass) AvailableFrontendTemplates() []model.FrontendTemplate {

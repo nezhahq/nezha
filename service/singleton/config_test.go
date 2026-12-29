@@ -3,6 +3,7 @@ package singleton
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nezhahq/nezha/model"
@@ -106,5 +107,51 @@ func TestRemoveIgnoredIPNotificationServers(t *testing.T) {
 	}
 	if strings.Contains(string(saved), "ignored_ip_notification: \"1") || strings.Contains(string(saved), "1,3") {
 		t.Fatalf("saved config still contains removed server IDs: %s", saved)
+	}
+}
+
+func TestConfigSnapshotDuringServerRemoval(t *testing.T) {
+	c := &ConfigClass{Config: &model.Config{}}
+	c.EnableIPChangeNotification = true
+	c.Cover = model.ConfigCoverIgnoreAll
+	c.IPChangeNotificationGroupID = 7
+	c.IgnoredIPNotification = "1,2"
+	c.updateIgnoredIPNotificationID()
+	before := c.SettingsSnapshot()
+	var readers sync.WaitGroup
+	readers.Go(func() {
+		for range 100 {
+			group, plain, notify := c.IPChangeNotification(2)
+			if group != 7 || plain || !notify {
+				t.Error("remaining server lost its notification group")
+			}
+			settings := c.SettingsSnapshot()
+			if !settings.IgnoredIPNotificationServerIDs[2] ||
+				settings.IgnoredIPNotificationServerIDs[1] != (settings.IgnoredIPNotification == "1,2") {
+				t.Error("inconsistent IP change notification settings")
+				return
+			}
+		}
+	})
+	if err := c.RemoveIgnoredIPNotificationServers([]uint64{1}); err != nil {
+		t.Error(err)
+	}
+	readers.Wait()
+	if _, _, notify := c.IPChangeNotification(1); notify {
+		t.Error("removed server is still included")
+	}
+	c.Cover = model.ConfigCoverAll
+	if _, _, notify := c.IPChangeNotification(2); notify {
+		t.Error("excluded server should not receive notifications")
+	}
+	if _, _, notify := c.IPChangeNotification(3); !notify {
+		t.Error("unlisted server should receive notifications")
+	}
+	c.EnableIPChangeNotification = false
+	if _, _, notify := c.IPChangeNotification(3); notify {
+		t.Error("disabled notifications must not be sent")
+	}
+	if !before.IgnoredIPNotificationServerIDs[1] || c.SettingsSnapshot().IgnoredIPNotificationServerIDs[1] {
+		t.Fatal("removal must preserve the old snapshot and update the new one")
 	}
 }

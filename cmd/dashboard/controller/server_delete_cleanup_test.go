@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/nezhahq/nezha/model"
+	pb "github.com/nezhahq/nezha/proto"
 	"github.com/nezhahq/nezha/service/singleton"
 )
 
@@ -22,7 +23,7 @@ func setupBatchDeleteCleanupTest(t *testing.T) (configPath string) {
 	db := singleton.DB
 	require.NoError(t, db.AutoMigrate(
 		&model.ServerGroup{}, &model.ServerGroupServer{},
-		&model.Transfer{}, &model.ServerTransfer{}, &model.AlertRule{},
+		&model.Transfer{}, &model.ServerTransfer{}, &model.AlertRule{}, &model.ServerSnapshot{},
 	))
 
 	originalTransfer := singleton.ServerTransferShared
@@ -251,4 +252,134 @@ func TestBatchDeleteServerRollbackKeepsInMemoryReferences(t *testing.T) {
 	require.Equal(t, []uint64{1}, cr.Servers)
 
 	require.True(t, singleton.Conf.IgnoredIPNotificationServerIDs[1])
+}
+
+// Commands drain in FIFO order. Receiving the marker next rules out an
+// unintended dispatch even when the queue worker has not started yet.
+func requireNoQueuedCron(t *testing.T, server *model.Server, stream *cronTaskCaptureStream) {
+	t.Helper()
+	const marker = "command queue drained"
+	require.NoError(t, server.QueueTask(&pb.Task{Type: model.TaskTypeCommand, Data: marker}))
+	select {
+	case task := <-stream.sent:
+		require.Equal(t, marker, task.Data, "unexpected scheduled command on server %d", server.ID)
+	case <-time.After(time.Second):
+		t.Fatal("command queue did not drain")
+	}
+}
+
+func TestDeletionPublicationOrder(t *testing.T) {
+	setupBatchDeleteCleanupTest(t)
+	seedCleanupServer(t, 1, 100)
+	seedCleanupServer(t, 2, 100)
+	retiring, ok := singleton.ServerShared.Get(1)
+	require.True(t, ok)
+	excluded := attachCaptureStream(t, 1)
+	remaining := attachCaptureStream(t, 2)
+	id, err := createCron(cleanupReq(t, 100, model.RoleMember, model.CronForm{
+		Name: "inventory", TaskType: model.CronTypeCronTask, Scheduler: "@every 24h",
+		Command: "echo inventory", Cover: model.CronCoverAll, Servers: []uint64{1},
+	}))
+	require.NoError(t, err)
+	db := singleton.DB
+	var observed, stillListed bool
+	var createErr error
+	// Stop at the first transfer cleanup after publishing the resource lists.
+	require.NoError(t, db.Callback().Delete().Before("gorm:begin_transaction").Register("observe_transfer_cleanup", func(tx *gorm.DB) {
+		if tx.Statement.Table != "transfers" {
+			return
+		}
+		observed = true
+		_, stillListed = singleton.ServerShared.Get(1)
+		live, ok := singleton.CronShared.Get(id)
+		require.True(t, ok)
+		singleton.CronShared.Entry(live.CronJobID).Job.Run()
+		_, createErr = createService(cleanupReq(t, 100, model.RoleMember, model.ServiceForm{
+			Name: "availability", Target: "example.invalid:80", Type: model.TaskTypeTCPPing,
+			Duration: 60, Cover: model.ServiceCoverIgnoreAll, SkipServers: map[uint64]bool{1: true},
+		}))
+	}))
+	_, err = batchDeleteServer(cleanupReq(t, 100, model.RoleMember, []uint64{1}))
+	require.NoError(t, err)
+	require.True(t, observed)
+	select {
+	case task := <-remaining.sent:
+		require.Equal(t, id, task.Id)
+	case <-time.After(time.Second):
+		t.Fatal("remaining server did not receive its scheduled task")
+	}
+	requireNoQueuedCron(t, retiring, excluded)
+	require.False(t, stillListed)
+	require.Error(t, createErr)
+	var count int64
+	require.NoError(t, db.Model(&model.Service{}).Count(&count).Error)
+	require.Zero(t, count)
+	require.Empty(t, singleton.ServiceSentinelShared.GetSortedList())
+}
+
+func TestScheduledCronUsesLatestTargetsWithoutRescheduling(t *testing.T) {
+	setupBatchDeleteCleanupTest(t)
+	seedCleanupServer(t, 1, 100)
+	seedCleanupServer(t, 2, 100)
+	firstServer, ok := singleton.ServerShared.Get(1)
+	require.True(t, ok)
+	secondServer, ok := singleton.ServerShared.Get(2)
+	require.True(t, ok)
+	first := attachCaptureStream(t, 1)
+	second := attachCaptureStream(t, 2)
+	form := model.CronForm{
+		Name: "inventory", TaskType: model.CronTypeCronTask, Scheduler: "@every 1h",
+		Command: "echo inventory", Cover: model.CronCoverIgnoreAll, Servers: []uint64{1, 2},
+	}
+	id, err := createCron(cleanupReq(t, 100, model.RoleMember, form))
+	require.NoError(t, err)
+	registry := singleton.CronShared
+	verifyTargets := func(t *testing.T, registry *singleton.CronClass) {
+		t.Helper()
+		original, ok := registry.Get(id)
+		require.True(t, ok)
+		job := registry.Entry(original.CronJobID)
+		require.False(t, job.Next.IsZero())
+		// Keep both streams observable to catch a closure over stale targets.
+		registry.UpdateServers(map[uint64][]uint64{id: {2}}, []uint64{1})
+		current, ok := registry.Get(id)
+		require.True(t, ok)
+		require.Equal(t, []uint64{1, 2}, original.Servers)
+		require.Equal(t, []uint64{2}, current.Servers)
+		require.Equal(t, job.ID, current.CronJobID)
+		require.Equal(t, job.Next, registry.Entry(current.CronJobID).Next)
+		job.Job.Run()
+		select {
+		case task := <-second.sent:
+			require.Equal(t, id, task.Id)
+			require.Equal(t, form.Command, task.Data)
+		case <-time.After(time.Second):
+			t.Fatal("scheduled job lost its remaining target")
+		}
+		registry.UpdateServers(map[uint64][]uint64{id: {}}, []uint64{2})
+		job.Job.Run()
+		requireNoQueuedCron(t, firstServer, first)
+		requireNoQueuedCron(t, secondServer, second)
+	}
+
+	t.Run("created", func(t *testing.T) { verifyTargets(t, registry) })
+	t.Run("edited", func(t *testing.T) {
+		created, ok := registry.Get(id)
+		require.True(t, ok)
+		oldJob := registry.Entry(created.CronJobID)
+		form.Command = "echo refreshed"
+		edit := cleanupReq(t, 100, model.RoleMember, form)
+		edit.AddParam("id", itoa(id))
+		_, err := updateCron(edit)
+		require.NoError(t, err)
+		oldJob.Job.Run()
+		requireNoQueuedCron(t, firstServer, first)
+		requireNoQueuedCron(t, secondServer, second)
+		verifyTargets(t, registry)
+	})
+	t.Run("reloaded", func(t *testing.T) {
+		loaded := singleton.NewCronClass()
+		defer loaded.Close()
+		verifyTargets(t, loaded)
+	})
 }

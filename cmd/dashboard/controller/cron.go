@@ -104,10 +104,11 @@ func createCron(c *gin.Context) (uint64, error) {
 	var err error
 	var committed atomic.Bool
 	if cf.TaskType == model.CronTypeCronTask {
-		if cr.CronJobID, err = singleton.CronShared.AddFunc(cr.Scheduler, func() {
+		registry := singleton.CronShared
+		if cr.CronJobID, err = registry.AddFunc(cr.Scheduler, func() {
 			// Scheduler callbacks must not observe an uncommitted row or its mutable ID.
 			if committed.Load() {
-				singleton.CronTrigger(&cr)()
+				registry.RunScheduled(&cr)
 			}
 		}); err != nil {
 			return 0, err
@@ -210,10 +211,11 @@ func updateCron(c *gin.Context) (any, error) {
 	cr.CronJobID = 0 // Only remove the newly registered job on failure, never the prior live job.
 	// 对于计划任务类型，需要更新CronJob
 	if cf.TaskType == model.CronTypeCronTask {
-		if cr.CronJobID, err = singleton.CronShared.AddFunc(cr.Scheduler, func() {
+		registry := singleton.CronShared
+		if cr.CronJobID, err = registry.AddFunc(cr.Scheduler, func() {
 			// Scheduler callbacks must not observe an uncommitted row or its mutable ID.
 			if committed.Load() {
-				singleton.CronTrigger(&cr)()
+				registry.RunScheduled(&cr)
 			}
 		}); err != nil {
 			return nil, err
