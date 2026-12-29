@@ -172,6 +172,12 @@ func DeleteUsers(ids []uint64, errorFunc func(string, ...any) error) ([]uint64, 
 		if err := tx.Model(&model.User{}).Where("id IN ?", ids).Pluck("id", &deleted).Error; err != nil {
 			return err
 		}
+		if len(deleted) == 0 {
+			return nil
+		}
+		if err := tx.Where("user_id IN ?", deleted).Delete(&model.Oauth2Bind{}).Error; err != nil {
+			return err
+		}
 		return tx.Where("id IN ?", deleted).Delete(&model.User{}).Error
 	})
 	if err != nil {

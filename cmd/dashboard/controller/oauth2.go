@@ -229,6 +229,13 @@ func oauth2callback(jwtConfig *jwt.GinJWTMiddleware) func(c *gin.Context) (any, 
 					return singleton.Localizer.ErrorT("unauthorized")
 				}
 
+				// Older dashboards left bindings behind on user deletion. Reclaim
+				// only this verified identity, without displacing a live owner.
+				owners := tx.Model(&model.User{}).Select("id")
+				if err := tx.Where("provider = ? AND open_id = ? AND user_id NOT IN (?)", state.Provider, openId, owners).
+					Delete(&model.Oauth2Bind{}).Error; err != nil {
+					return newGormError("%v", err)
+				}
 				err := tx.Where("provider = ? AND open_id = ?", state.Provider, openId).First(&bind).Error
 				switch {
 				case errors.Is(err, gorm.ErrRecordNotFound):

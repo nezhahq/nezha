@@ -48,6 +48,8 @@ func TestOAuth2BindCallbackIdentityOwnership(t *testing.T) {
 		wantBinds     int64
 	}{
 		{name: "new identity creates binding", openID: "new-open-id", wantStatus: http.StatusFound, wantOwner: "self", wantBinds: 1},
+		{name: "deleted user releases identity", existingOwner: "deleted", openID: "released-open-id", wantStatus: http.StatusFound, wantOwner: "self", wantBinds: 1},
+		{name: "historical orphan is reclaimed", existingOwner: "orphan", openID: "orphan-open-id", wantStatus: http.StatusFound, wantOwner: "self", wantBinds: 1},
 		{name: "same user re-binds own identity", existingOwner: "self", openID: "own-open-id", wantStatus: http.StatusFound, wantOwner: "self", wantBinds: 1},
 		{name: "identity owned by another user is rejected", existingOwner: "other", openID: "taken-open-id", wantStatus: http.StatusOK, wantError: `"error":"this account is already bound to another user"`, wantOwner: "other", wantBinds: 1},
 	} {
@@ -67,12 +69,26 @@ func TestOAuth2BindCallbackIdentityOwnership(t *testing.T) {
 
 			ownerID := session.userID
 			if tc.existingOwner != "" {
-				if tc.existingOwner == "other" {
+				if tc.existingOwner != "self" {
 					ownerID = other.ID
 				}
 				require.NoError(t, singleton.DB.Create(&model.Oauth2Bind{
 					UserID: ownerID, Provider: "github", OpenID: tc.openID,
 				}).Error)
+			}
+
+			switch tc.existingOwner {
+			case "deleted":
+				require.NoError(t, singleton.DB.AutoMigrate(&model.Server{}, &model.Cron{}, &model.ServerTransfer{}))
+				deleted, err := singleton.DeleteUsers([]uint64{other.ID}, newGormError)
+				require.NoError(t, err)
+				require.Equal(t, []uint64{other.ID}, deleted)
+				var count int64
+				require.NoError(t, singleton.DB.Model(&model.Oauth2Bind{}).Where("user_id = ?", other.ID).Count(&count).Error)
+				require.Zero(t, count)
+			case "orphan":
+				// Simulate a database created before user deletion removed bindings.
+				require.NoError(t, singleton.DB.Delete(&other).Error)
 			}
 
 			singleton.Conf.Oauth2 = map[string]*model.Oauth2Config{"github": {
@@ -127,4 +143,32 @@ func TestOAuth2BindCallbackIdentityOwnership(t *testing.T) {
 			require.Equal(t, tc.wantBinds, binds)
 		})
 	}
+}
+
+func TestDeleteUsersRollsBackOAuthBindings(t *testing.T) {
+	user := setupSessionRevocationFixture(t)
+	db := singleton.DB
+	other := model.User{Username: "remaining-account", Role: model.RoleMember}
+	require.NoError(t, db.Create(&other).Error)
+	require.NoError(t, db.Create(&[]model.Oauth2Bind{
+		{UserID: user.ID, Provider: "github", OpenID: "removed"},
+		{UserID: user.ID, Provider: "gitlab", OpenID: "removed"},
+		{UserID: other.ID, Provider: "github", OpenID: "remaining"},
+	}).Error)
+	require.NoError(t, db.Exec("CREATE TRIGGER abort_user_delete BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'user deletion interrupted'); END").Error)
+	ids := []uint64{user.ID}
+	deleted, err := singleton.DeleteUsers(ids, newGormError)
+	require.ErrorContains(t, err, "user deletion interrupted")
+	require.Empty(t, deleted)
+	var count int64
+	require.NoError(t, db.Model(&model.Oauth2Bind{}).Count(&count).Error)
+	require.Equal(t, int64(3), count)
+	require.NoError(t, db.Exec("DROP TRIGGER abort_user_delete").Error)
+	deleted, err = singleton.DeleteUsers(ids, newGormError)
+	require.NoError(t, err)
+	require.Equal(t, ids, deleted)
+	var bindings []model.Oauth2Bind
+	require.NoError(t, db.Find(&bindings).Error)
+	require.Len(t, bindings, 1)
+	require.Equal(t, other.ID, bindings[0].UserID)
 }
