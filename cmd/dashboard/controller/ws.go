@@ -174,6 +174,19 @@ func serverStream(c *gin.Context) (any, error) {
 	})
 	defer singleton.RemoveOnlineUser(connId)
 
+	// Browsers answer every ping below with a pong. Unread frames would pile up
+	// in the socket receive queue for as long as the page stays open, and each
+	// one can pin a whole page fragment of kernel memory. Reading also answers
+	// pings and close frames from the peer. We never expect inbound payloads.
+	go func() {
+		defer conn.Close()
+		for {
+			if _, _, err := conn.NextReader(); err != nil {
+				return
+			}
+		}
+	}()
+
 	count := 0
 	for {
 		stat, err := getServerStat(count == 0, userId, isAdmin, patAccessor, patCacheKey)
