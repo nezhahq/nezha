@@ -825,17 +825,24 @@ func validateServers(c *gin.Context, ss *model.Service) error {
 		}
 		slices.Sort(ss.ServerGroupIDs)
 		ss.ServerGroupIDs = slices.Compact(ss.ServerGroupIDs)
-		// Restrict references to groups controlled by the service owner. A member
-		// must never be able to expand an administrator's service by editing a group.
+		// Restrict references to groups controlled by the service owner, allowing
+		// administrator services and groups (including legacy user_id=0 rows) to
+		// work together. A member must never be able to expand an administrator's
+		// service by editing a member-owned group.
 		if len(ss.ServerGroupIDs) > 256 || ss.ServerGroupIDs[0] == 0 {
 			return singleton.Localizer.ErrorT("have invalid server id")
 		}
-		var count int64
-		if err := singleton.DB.Model(&model.ServerGroup{}).Where("user_id = ? AND id IN ?", ss.GetUserID(), ss.ServerGroupIDs).Count(&count).Error; err != nil {
+		var groups []model.ServerGroup
+		if err := singleton.DB.Select("id", "user_id").Where("id IN ?", ss.ServerGroupIDs).Find(&groups).Error; err != nil {
 			return newGormError("%v", err)
 		}
-		if count != int64(len(ss.ServerGroupIDs)) {
+		if len(groups) != len(ss.ServerGroupIDs) {
 			return singleton.Localizer.ErrorT("permission denied")
+		}
+		for _, group := range groups {
+			if !singleton.ServiceCanUseServerGroup(ss.GetUserID(), group.UserID) {
+				return singleton.Localizer.ErrorT("permission denied")
+			}
 		}
 	}
 	if err := rejectImplicitServiceCoverForLimitedPAT(c, ss.Cover, ss.SkipServers, ss.GetUserID()); err != nil {
