@@ -3,6 +3,7 @@ package controller
 import (
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,9 @@ func listCron(c *gin.Context) ([]*model.Cron, error) {
 	return cr, nil
 }
 
+// cronWriteMu serializes cron writes with server deletion cleanup.
+var cronWriteMu sync.Mutex
+
 // Create new schedule task
 // @Summary Create new schedule task
 // @Security BearerAuth
@@ -45,6 +49,8 @@ func listCron(c *gin.Context) ([]*model.Cron, error) {
 // @Success 200 {object} model.CommonResponse[uint64]
 // @Router /cron [post]
 func createCron(c *gin.Context) (uint64, error) {
+	cronWriteMu.Lock()
+	defer cronWriteMu.Unlock()
 	// Scheduled commands execute autonomously; write scope cannot imply execution.
 	if tok := APITokenFromContext(c); tok != nil && !tok.HasScope(model.ScopeCronExec) {
 		return 0, singleton.Localizer.ErrorT("permission denied")
@@ -98,10 +104,11 @@ func createCron(c *gin.Context) (uint64, error) {
 	var err error
 	var committed atomic.Bool
 	if cf.TaskType == model.CronTypeCronTask {
-		if cr.CronJobID, err = singleton.CronShared.AddFunc(cr.Scheduler, func() {
+		registry := singleton.CronShared
+		if cr.CronJobID, err = registry.AddFunc(cr.Scheduler, func() {
 			// Scheduler callbacks must not observe an uncommitted row or its mutable ID.
 			if committed.Load() {
-				singleton.CronTrigger(&cr)()
+				registry.RunScheduled(&cr)
 			}
 		}); err != nil {
 			return 0, err
@@ -136,6 +143,8 @@ func createCron(c *gin.Context) (uint64, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /cron/{id} [patch]
 func updateCron(c *gin.Context) (any, error) {
+	cronWriteMu.Lock()
+	defer cronWriteMu.Unlock()
 	// Scheduled commands execute autonomously; write scope cannot imply execution.
 	if tok := APITokenFromContext(c); tok != nil && !tok.HasScope(model.ScopeCronExec) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
@@ -202,10 +211,11 @@ func updateCron(c *gin.Context) (any, error) {
 	cr.CronJobID = 0 // Only remove the newly registered job on failure, never the prior live job.
 	// 对于计划任务类型，需要更新CronJob
 	if cf.TaskType == model.CronTypeCronTask {
-		if cr.CronJobID, err = singleton.CronShared.AddFunc(cr.Scheduler, func() {
+		registry := singleton.CronShared
+		if cr.CronJobID, err = registry.AddFunc(cr.Scheduler, func() {
 			// Scheduler callbacks must not observe an uncommitted row or its mutable ID.
 			if committed.Load() {
-				singleton.CronTrigger(&cr)()
+				registry.RunScheduled(&cr)
 			}
 		}); err != nil {
 			return nil, err
@@ -275,6 +285,8 @@ func manualTriggerCron(c *gin.Context) (any, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /batch-delete/cron [post]
 func batchDeleteCron(c *gin.Context) (any, error) {
+	cronWriteMu.Lock()
+	defer cronWriteMu.Unlock()
 	var cr []uint64
 	if err := c.ShouldBindJSON(&cr); err != nil {
 		return nil, err

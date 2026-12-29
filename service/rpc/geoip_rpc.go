@@ -67,22 +67,21 @@ func (s *NezhaHandler) ReportGeoIP(ctx context.Context, report *pb.GeoIP) (*pb.G
 			log.Printf("NEZHA>> Failed to update DDNS for server %d: %v", server.ID, err)
 		}
 	}
-	if previous != nil && singleton.Conf.EnableIPChangeNotification &&
-		((singleton.Conf.Cover == model.ConfigCoverAll && !singleton.Conf.IgnoredIPNotificationServerIDs[clientID]) ||
-			(singleton.Conf.Cover == model.ConfigCoverIgnoreAll && singleton.Conf.IgnoredIPNotificationServerIDs[clientID])) &&
-		previous.IP.Join() != "" && joinedIP != "" && previous.IP != geoIP.IP &&
-		singleton.AllowIPChangeNotification(server) {
+	if previous != nil && previous.IP.Join() != "" && joinedIP != "" && previous.IP != geoIP.IP {
+		groupID, plain, notify := singleton.Conf.IPChangeNotification(clientID)
+		if !notify || !singleton.AllowIPChangeNotification(server) {
+			return &pb.GeoIP{CountryCode: location, DashboardBootTime: singleton.DashboardBootTime}, nil
+		}
 		// 通知必须异步发：webhook 最长会等 10 分钟，同步发送会让这次上报超时，
 		// agent 重试后又触发一次 DDNS 更新和一条通知。频率已由上面的
 		// AllowIPChangeNotification 限制。
-		plain := singleton.Conf.PlainIPInNotification()
 		oldIP := singleton.NotificationIP(previous.IP, plain)
 		curServer := singleton.NotificationServer(server, server.RuntimeSnapshot())
 		// A newer report may already be visible. Use this event's own address.
 		geoIP.IP = singleton.NotificationIP(geoIP.IP, plain)
 		curServer.GeoIP = &geoIP
 		message := singleton.FormatIPChangedNotification(server.Name, oldIP.Join(), geoIP.IP.Join())
-		go singleton.NotificationShared.SendNotification(singleton.Conf.IPChangeNotificationGroupID, message, "", curServer)
+		go singleton.NotificationShared.SendNotification(groupID, message, "", curServer)
 	}
 	return &pb.GeoIP{Ip: nil, CountryCode: location, DashboardBootTime: singleton.DashboardBootTime}, nil
 }

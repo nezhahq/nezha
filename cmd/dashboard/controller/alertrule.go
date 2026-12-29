@@ -3,6 +3,7 @@ package controller
 import (
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -26,6 +27,9 @@ func listAlertRule(c *gin.Context) ([]*model.AlertRule, error) {
 	return singleton.CopyAlertRules(), nil
 }
 
+// alertRuleWriteMu serializes alert rule writes with server deletion cleanup.
+var alertRuleWriteMu sync.Mutex
+
 // Add Alert Rule
 // @Summary Add Alert Rule
 // @Security BearerAuth
@@ -38,6 +42,8 @@ func listAlertRule(c *gin.Context) ([]*model.AlertRule, error) {
 // @Success 200 {object} model.CommonResponse[uint64]
 // @Router /alert-rule [post]
 func createAlertRule(c *gin.Context) (uint64, error) {
+	alertRuleWriteMu.Lock()
+	defer alertRuleWriteMu.Unlock()
 	var arf model.AlertRuleForm
 	var r model.AlertRule
 
@@ -87,6 +93,8 @@ func createAlertRule(c *gin.Context) (uint64, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /alert-rule/{id} [patch]
 func updateAlertRule(c *gin.Context) (any, error) {
+	alertRuleWriteMu.Lock()
+	defer alertRuleWriteMu.Unlock()
 	idStr := c.Param("id")
 	id, err := strconv.ParseUint(idStr, 10, 64)
 	if err != nil {
@@ -147,6 +155,8 @@ func updateAlertRule(c *gin.Context) (any, error) {
 // @Success 200 {object} model.CommonResponse[any]
 // @Router /batch-delete/alert-rule [post]
 func batchDeleteAlertRule(c *gin.Context) (any, error) {
+	alertRuleWriteMu.Lock()
+	defer alertRuleWriteMu.Unlock()
 	var ar []uint64
 	if err := c.ShouldBindJSON(&ar); err != nil {
 		return nil, err

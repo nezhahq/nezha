@@ -411,6 +411,33 @@ func (ss *ServiceSentinel) UpdateServerGroups(groupsByService map[uint64][]uint6
 	}
 }
 
+// UpdateSkipServers publishes committed explicit server selections without
+// restarting probes or invalidating service status. Readers may still hold
+// the previous pointers.
+func (ss *ServiceSentinel) UpdateSkipServers(skipServersByService map[uint64]map[uint64]bool) {
+	ss.servicesLock.Lock()
+	defer ss.servicesLock.Unlock()
+	ss.serviceListLock.Lock()
+	defer ss.serviceListLock.Unlock()
+
+	for id, skipServers := range skipServersByService {
+		if current := ss.services[id]; current != nil {
+			next := *current
+			if skipServers == nil {
+				next.SkipServers = make(map[uint64]bool)
+			} else {
+				next.SkipServers = maps.Clone(skipServers)
+			}
+			ss.services[id] = &next
+		}
+	}
+	for i, service := range ss.serviceList {
+		if _, changed := skipServersByService[service.ID]; changed {
+			ss.serviceList[i] = ss.services[service.ID]
+		}
+	}
+}
+
 func (ss *ServiceSentinel) scheduleService(service *model.Service) (cron.EntryID, error) {
 	id := service.ID
 	return CronShared.AddFunc(service.CronSpec(), func() {

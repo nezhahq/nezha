@@ -138,7 +138,7 @@ type Config struct {
 	// saveMu is the config write lock: every path that changes settings and
 	// persists them holds it, so no save marshals fields another request is
 	// still writing (WithWriteLock, save, SaveAutoHistoryRetentionDays).
-	saveMu sync.Mutex `koanf:"-" json:"-" yaml:"-"`
+	saveMu sync.RWMutex `koanf:"-" json:"-" yaml:"-"`
 
 	// oauth2 配置
 	Oauth2 map[string]*Oauth2Config `koanf:"oauth2" json:"oauth2,omitempty"`
@@ -161,6 +161,10 @@ type Config struct {
 	// envKeys holds the top-level settings supplied by NZ_* variables, in the
 	// underscore-free spelling of the environment. save() consults it.
 	envKeys map[string]any `json:"-"`
+}
+
+func (c *Config) HasFilePath() bool {
+	return c != nil && c.filePath != ""
 }
 
 type HTTPSConf struct {
@@ -372,6 +376,14 @@ func (c *Config) PlainIPInNotification() bool {
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
 	return c.EnablePlainIPInNotification
+}
+
+// WithReadLock observes one committed settings snapshot. Take this lock
+// before the more specific settings locks, just like WithWriteLock.
+func (c *Config) WithReadLock(read func()) {
+	c.saveMu.RLock()
+	defer c.saveMu.RUnlock()
+	read()
 }
 
 // WithWriteLock runs mutate while holding the config write lock, for a

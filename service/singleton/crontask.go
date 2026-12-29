@@ -84,6 +84,14 @@ func NewCronClass() *CronClass {
 
 	var sortedList []*model.Cron
 	DB.Find(&sortedList)
+	registry := &CronClass{
+		class: class[uint64, *model.Cron]{
+			list:       list,
+			sortedList: sortedList,
+		},
+		Cron:                     cronx,
+		pendingAlertTriggerTasks: make(map[uint64]map[uint64][]time.Time),
+	}
 
 	var err error
 	var notificationGroupList []uint64
@@ -100,7 +108,7 @@ func NewCronClass() *CronClass {
 		}
 		// 注册计划任务
 		if err == nil {
-			cron.CronJobID, err = cronx.AddFunc(cron.Scheduler, CronTrigger(cron))
+			cron.CronJobID, err = cronx.AddFunc(cron.Scheduler, func() { registry.RunScheduled(cron) })
 		}
 		if err == nil {
 			list[cron.ID] = cron
@@ -122,14 +130,7 @@ func NewCronClass() *CronClass {
 	}
 	cronx.Start()
 
-	return &CronClass{
-		class: class[uint64, *model.Cron]{
-			list:       list,
-			sortedList: sortedList,
-		},
-		Cron:                     cronx,
-		pendingAlertTriggerTasks: make(map[uint64]map[uint64][]time.Time),
-	}
+	return registry
 }
 
 func (c *CronClass) Update(cr *model.Cron) {
@@ -165,6 +166,57 @@ func (c *CronClass) Delete(idList []uint64) {
 		c.Cron.Remove(job)
 	}
 	c.deleteAlertTriggerCronResultAuthorizations(idList)
+
+	c.sortList()
+}
+
+// RunScheduled resolves the latest targets without resetting an @every
+// interval. A callback queued before a task edit or deletion must not run a
+// replacement command on the previous schedule.
+func (c *CronClass) RunScheduled(registered *model.Cron) {
+	current, ok := c.Get(registered.ID)
+	if !ok || current.CronJobID != registered.CronJobID {
+		return
+	}
+	CronTrigger(current)()
+}
+
+// UpdateServers replaces the published targets, preserving registered jobs.
+func (c *CronClass) UpdateServers(serversByCron map[uint64][]uint64, deletedServerIDs []uint64) {
+	if c == nil {
+		return
+	}
+	if len(deletedServerIDs) > 0 {
+		c.pendingAlertTriggerTasksMu.Lock()
+		for cronID, serverTasks := range c.pendingAlertTriggerTasks {
+			for _, serverID := range deletedServerIDs {
+				delete(serverTasks, serverID)
+			}
+			if len(serverTasks) == 0 {
+				delete(c.pendingAlertTriggerTasks, cronID)
+			}
+		}
+		c.pendingAlertTriggerTasksMu.Unlock()
+	}
+	if len(serversByCron) == 0 {
+		return
+	}
+
+	c.listMu.Lock()
+	for id, servers := range serversByCron {
+		current := c.list[id]
+		if current == nil {
+			continue
+		}
+		next := *current
+		if len(servers) == 0 {
+			next.Servers = []uint64{}
+		} else {
+			next.Servers = slices.Clone(servers)
+		}
+		c.list[id] = &next
+	}
+	c.listMu.Unlock()
 
 	c.sortList()
 }

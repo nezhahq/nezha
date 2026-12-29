@@ -294,6 +294,18 @@ func AlertSentinelStart() {
 func OnRefreshOrAddAlert(alert *model.AlertRule) {
 	AlertsLock.Lock()
 	defer AlertsLock.Unlock()
+	if alertsStore == nil {
+		alertsStore = make(map[uint64]map[uint64][]model.TimedAlertPoint)
+	}
+	if alertsPrevState == nil {
+		alertsPrevState = make(map[uint64]map[uint64]uint8)
+	}
+	if alertsLastMetricSeq == nil {
+		alertsLastMetricSeq = make(map[uint64]map[uint64]uint64)
+	}
+	if AlertsCycleTransferStatsStore == nil {
+		AlertsCycleTransferStatsStore = make(map[uint64]*model.CycleTransferStats)
+	}
 	cancelAlertDeliveries(alert.ID)
 	delete(alertsStore, alert.ID)
 	delete(alertsPrevState, alert.ID)
@@ -332,6 +344,109 @@ func OnDeleteAlert(id []uint64) {
 		Alerts = currentAlerts
 		delete(AlertsCycleTransferStatsStore, i)
 	}
+}
+
+// OnServersDeleted publishes updated alert rules and clears per-server alert
+// state and statistics for deleted servers.
+func OnServersDeleted(rulesByAlert map[uint64][]*model.Rule, deletedServerIDs []uint64) {
+	if len(rulesByAlert) == 0 && len(deletedServerIDs) == 0 {
+		return
+	}
+	AlertsLock.Lock()
+	cycleTransferStatsMu.Lock()
+
+	for _, sid := range deletedServerIDs {
+		for alertID := range alertsStore {
+			delete(alertsStore[alertID], sid)
+		}
+		for alertID := range alertsPrevState {
+			delete(alertsPrevState[alertID], sid)
+		}
+		for alertID := range alertsLastMetricSeq {
+			delete(alertsLastMetricSeq[alertID], sid)
+		}
+		for _, alert := range Alerts {
+			if alert == nil {
+				continue
+			}
+			if stats := AlertsCycleTransferStatsStore[alert.ID]; stats != nil {
+				delete(stats.ServerName, sid)
+				delete(stats.Transfer, sid)
+				delete(stats.NextUpdate, sid)
+			}
+		}
+	}
+
+	for i, alert := range Alerts {
+		if alert == nil {
+			continue
+		}
+		updatedRules, hasRuleUpdates := rulesByAlert[alert.ID]
+		needsClone := hasRuleUpdates
+		if !needsClone && len(deletedServerIDs) > 0 {
+			for _, rule := range alert.Rules {
+				if rule == nil {
+					continue
+				}
+				if hasAnyServerKey(rule.NextTransferAt, deletedServerIDs) || hasAnyServerKey(rule.LastCycleStatus, deletedServerIDs) {
+					needsClone = true
+					break
+				}
+			}
+		}
+		if !needsClone {
+			continue
+		}
+		nextAlert := *alert
+		nextAlert.Rules = slices.Clone(alert.Rules)
+		for j, rule := range nextAlert.Rules {
+			if rule == nil {
+				continue
+			}
+			nextRule := *rule
+			if hasRuleUpdates && j < len(updatedRules) && updatedRules[j] != nil {
+				if updatedRules[j].Ignore != nil {
+					nextRule.Ignore = maps.Clone(updatedRules[j].Ignore)
+				} else {
+					nextRule.Ignore = nil
+				}
+				if updatedRules[j].CycleAdjustments != nil {
+					nextRule.CycleAdjustments = maps.Clone(updatedRules[j].CycleAdjustments)
+				} else {
+					nextRule.CycleAdjustments = nil
+				}
+			}
+			if hasAnyServerKey(nextRule.NextTransferAt, deletedServerIDs) {
+				nextRule.NextTransferAt = maps.Clone(nextRule.NextTransferAt)
+				for _, sid := range deletedServerIDs {
+					delete(nextRule.NextTransferAt, sid)
+				}
+			}
+			if hasAnyServerKey(nextRule.LastCycleStatus, deletedServerIDs) {
+				nextRule.LastCycleStatus = maps.Clone(nextRule.LastCycleStatus)
+				for _, sid := range deletedServerIDs {
+					delete(nextRule.LastCycleStatus, sid)
+				}
+			}
+			nextAlert.Rules[j] = &nextRule
+		}
+		Alerts[i] = &nextAlert
+	}
+
+	cycleTransferStatsMu.Unlock()
+	AlertsLock.Unlock()
+}
+
+func hasAnyServerKey[V any](m map[uint64]V, ids []uint64) bool {
+	if len(m) == 0 {
+		return false
+	}
+	for _, id := range ids {
+		if _, ok := m[id]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // checkStatus 检查报警规则并发送报警
