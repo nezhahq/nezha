@@ -7,7 +7,7 @@ require (
 	github.com/VictoriaMetrics/VictoriaMetrics v1.159.0
 	github.com/appleboy/gin-jwt/v2 v2.10.3
 	github.com/dustinkirkland/golang-petname v0.0.0-20261016130456-fdd95a3d0543
-	github.com/gin-contrib/pprof v1.5.9
+	github.com/gin-contrib/pprof v1.5.10
 	github.com/gin-gonic/gin v1.13.0
 	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/goccy/go-json v0.12.0
