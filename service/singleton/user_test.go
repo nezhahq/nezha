@@ -18,7 +18,7 @@ func setupOnUserDeleteFixture(t *testing.T) (*ServerTransferClass, func()) {
 
 	originalSecretMap := AgentSecretToUserId
 	AgentSecretToUserId = make(map[string]uint64)
-	require.NoError(t, DB.AutoMigrate(&model.User{}, &model.Cron{}, &model.Transfer{}, &model.ServerGroupServer{}))
+	require.NoError(t, DB.AutoMigrate(&model.User{}, &model.Oauth2Bind{}, &model.Cron{}, &model.Transfer{}, &model.ServerGroupServer{}))
 	originalCronShared := CronShared
 	CronShared = &CronClass{
 		class: class[uint64, *model.Cron]{list: map[uint64]*model.Cron{}},
