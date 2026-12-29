@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -228,21 +229,25 @@ func oauth2callback(jwtConfig *jwt.GinJWTMiddleware) func(c *gin.Context) (any, 
 					return singleton.Localizer.ErrorT("unauthorized")
 				}
 
-				result := tx.Where("provider = ? AND open_id = ?", state.Provider, openId).Limit(1).Find(&bind)
-				if result.Error != nil && result.Error != gorm.ErrRecordNotFound {
-					return newGormError("%v", result.Error)
-				}
-				bind.UserID = user.ID
-				bind.Provider = state.Provider
-				bind.OpenID = openId
-
-				if result.Error == gorm.ErrRecordNotFound {
-					result = tx.Create(&bind)
-				} else {
-					result = tx.Save(&bind)
-				}
-				if result.Error != nil {
-					return newGormError("%v", result.Error)
+				err := tx.Where("provider = ? AND open_id = ?", state.Provider, openId).First(&bind).Error
+				switch {
+				case errors.Is(err, gorm.ErrRecordNotFound):
+					bind = model.Oauth2Bind{UserID: user.ID, Provider: state.Provider, OpenID: openId}
+					result := tx.Create(&bind)
+					if result.Error != nil {
+						return newGormError("%v", result.Error)
+					}
+				case err != nil:
+					return newGormError("%v", err)
+				case bind.UserID != user.ID:
+					return singleton.Localizer.ErrorT("this account is already bound to another user")
+				default:
+					bind.Provider = state.Provider
+					bind.OpenID = openId
+					result := tx.Save(&bind)
+					if result.Error != nil {
+						return newGormError("%v", result.Error)
+					}
 				}
 				return nil
 			})
