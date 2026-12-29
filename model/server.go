@@ -133,18 +133,23 @@ type serverRuntimeHolder struct {
 	prevOut        uint64
 	// revision changes whenever host, state or the transfer snapshots change,
 	// so a persisted snapshot taken earlier never overwrites a later one.
-	revision uint64
-	// pendingLowerBootTime tracks one rejected lower boot_time so a
-	// consecutive matching report can confirm a backward NTP step instead of
-	// keeping Host permanently locked as stale.
-	pendingLowerBootTime uint64
+	revision         uint64
+	pendingLowerBoot *lowerBootCandidate
 	// countryCode is the country of the Agent's address. It is kept here, not
 	// only in Server.GeoIP, so that a snapshot reads it consistently with its
 	// revision.
 	countryCode string
 }
 
+type lowerBootCandidate struct {
+	bootTime       uint64
+	received       time.Time
+	reportSequence uint64
+}
+
 const (
+	// Allow the next periodic Host report (every ten minutes) plus collection delay.
+	hostBootTimeConfirmationWindow   = 15 * time.Minute
 	hostBootTimeFutureTolerance      = 5 * time.Minute
 	hostBootTimeClockStepJitter      = 2
 	hostBootTimeUptimeMatchTolerance = 30
@@ -181,8 +186,32 @@ func isPlausibleForwardClockAdjustment(holder *serverRuntimeHolder, host *Host, 
 		return false
 	}
 	estimatedBoot := uint64(lastActiveUnix) - holder.state.Uptime
-	return absDiffUint64(host.BootTime, estimatedBoot) <= hostBootTimeUptimeMatchTolerance &&
-		absDiffUint64(holder.host.BootTime, estimatedBoot) > hostBootTimeUptimeMatchTolerance
+	if absDiffUint64(holder.host.BootTime, estimatedBoot) > hostBootTimeUptimeMatchTolerance {
+		return absDiffUint64(host.BootTime, estimatedBoot) <= hostBootTimeUptimeMatchTolerance
+	}
+	// The Agent sends State before refreshing its cached boot time in Host.
+	// Even if uptime still points to the old boot, a boot well before the
+	// last live State cannot be a reboot since that report.
+	return host.BootTime+hostBootTimeUptimeMatchTolerance < uint64(lastActiveUnix)
+}
+
+func (holder *serverRuntimeHolder) confirmsLowerBoot(bootTime uint64, now time.Time) bool {
+	candidate := holder.pendingLowerBoot
+	if candidate == nil || bootTime == 0 || candidate.bootTime == 0 ||
+		now.Before(candidate.received) || now.Sub(candidate.received) > hostBootTimeConfirmationWindow ||
+		absDiffUint64(bootTime, candidate.bootTime) > hostBootTimeClockStepJitter {
+		return false
+	}
+	// Only a State received after the first Host can reflect the new cache.
+	if holder.reportSequence == candidate.reportSequence {
+		return true
+	}
+	if !holder.reporting || holder.state == nil || holder.state.Uptime == 0 ||
+		holder.lastActive.Unix() <= 0 || holder.state.Uptime >= uint64(holder.lastActive.Unix()) {
+		return false
+	}
+	estimatedBoot := uint64(holder.lastActive.Unix()) - holder.state.Uptime
+	return absDiffUint64(bootTime, estimatedBoot) <= hostBootTimeUptimeMatchTolerance
 }
 
 type StateStreamLease struct {
@@ -248,7 +277,7 @@ func (handle RuntimeHandle) ApplyHostReportWithRuntime(host *Host, createdAt tim
 	}
 	result := HostReportResult{ServerID: canonical.ID, UUID: canonical.UUID}
 	if holder.host == nil {
-		holder.pendingLowerBootTime = 0
+		holder.pendingLowerBoot = nil
 		holder.host = cloneHost(host)
 		canonical.Host = cloneHost(host)
 		holder.revision = NextServerSnapshotRevision()
@@ -263,10 +292,8 @@ func (handle RuntimeHandle) ApplyHostReportWithRuntime(host *Host, createdAt tim
 			maxPlausible := uint64(createdAt.Add(hostBootTimeFutureTolerance).Unix())
 			futurePoisoned = holder.host.BootTime > maxPlausible && host.BootTime <= maxPlausible
 		}
-		consecutiveLower := holder.pendingLowerBootTime != 0 &&
-			absDiffUint64(host.BootTime, holder.pendingLowerBootTime) <= hostBootTimeClockStepJitter
-		if futurePoisoned || consecutiveLower {
-			holder.pendingLowerBootTime = 0
+		if futurePoisoned || holder.confirmsLowerBoot(host.BootTime, createdAt) {
+			holder.pendingLowerBoot = nil
 			holder.host = cloneHost(host)
 			canonical.Host = cloneHost(host)
 			holder.revision = NextServerSnapshotRevision()
@@ -275,12 +302,14 @@ func (handle RuntimeHandle) ApplyHostReportWithRuntime(host *Host, createdAt tim
 			result.HostChanged = true
 			return result, nil
 		}
-		holder.pendingLowerBootTime = host.BootTime
+		holder.pendingLowerBoot = &lowerBootCandidate{
+			bootTime: host.BootTime, received: createdAt, reportSequence: holder.reportSequence,
+		}
 		result.Stale = true
 		return result, nil
 	}
 	if host.BootTime == holder.host.BootTime {
-		holder.pendingLowerBootTime = 0
+		holder.pendingLowerBoot = nil
 		if !reflect.DeepEqual(holder.host, host) {
 			holder.revision = NextServerSnapshotRevision()
 			result.HostChanged = true
@@ -291,7 +320,7 @@ func (handle RuntimeHandle) ApplyHostReportWithRuntime(host *Host, createdAt tim
 		result.Equal = true
 		return result, nil
 	}
-	holder.pendingLowerBootTime = 0
+	holder.pendingLowerBoot = nil
 	if isPlausibleForwardClockAdjustment(holder, host, createdAt) {
 		holder.host = cloneHost(host)
 		canonical.Host = cloneHost(host)
@@ -396,6 +425,7 @@ func (lease StateStreamLease) clear(receiver *Server, sideEffect func()) bool {
 	// LastActive is kept so offline servers still show when they last
 	// reported; RuntimeSnapshot.Reporting turns false here instead.
 	lease.holder.stream = nil
+	lease.holder.pendingLowerBoot = nil
 	lease.holder.reporting = false
 	lease.holder.mu.Unlock()
 	if sideEffect != nil {
@@ -504,6 +534,7 @@ func (s *Server) AttachStateStream(stream pb.NezhaService_ReportSystemStateServe
 	holder.mu.Lock()
 	defer holder.mu.Unlock()
 	holder.generation++
+	holder.pendingLowerBoot = nil
 	holder.stream = stream
 	return StateStreamLease{holder: holder, generation: holder.generation}
 }
@@ -518,6 +549,7 @@ func (s *Server) RevokeStateStream() {
 	holder.mu.Lock()
 	defer holder.mu.Unlock()
 	holder.generation++
+	holder.pendingLowerBoot = nil
 	holder.stream = nil
 	// LastActive is kept for the same reason as in clear.
 	holder.reporting = false
@@ -714,6 +746,7 @@ func (s *Server) SetHost(host *Host) bool {
 		holder.mu.Unlock()
 		return false
 	}
+	holder.pendingLowerBoot = nil
 	holder.host = cloneHost(host)
 	holder.revision = NextServerSnapshotRevision()
 	if holder.canonical != nil {
