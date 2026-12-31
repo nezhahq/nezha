@@ -11,34 +11,37 @@ import (
 )
 
 type DockerContainer struct {
-	Compose  *bool       `json:"o,omitempty"`
+	Compose  *bool       `json:"compose,omitempty"`
 	Crash    bool        `json:"-"`
 	Restarts string      `json:"-"`
-	Mode     string      `json:"m,omitempty"`
-	Ports    DockerPorts `json:"p,omitempty"`
-	Created  int64       `json:"c,omitempty"`
-	Started  int64       `json:"t,omitempty"`
-	ID       string      `json:"i"`
-	Name     string      `json:"n"`
-	Image    string      `json:"g"`
-	State    string      `json:"s"`
-	Health   string      `json:"h,omitempty"`
+	Mode     string      `json:"network_mode,omitempty"`
+	Ports    DockerPorts `json:"ports,omitempty"`
+	Created  int64       `json:"created,omitempty"`
+	Started  int64       `json:"started,omitempty"`
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	Image    string      `json:"image"`
+	State    string      `json:"state"`
+	Health   string      `json:"health,omitempty"`
 }
 
 type DockerInventory struct {
-	Manage     bool              `json:"m,omitempty"`
-	Summary    *[4]int           `json:"s,omitempty"`
-	EventEpoch uint64            `json:"-"`
-	EventLoss  uint64            `json:"-"`
-	EngineDown bool              `json:"-"`
-	ServerTime int64             `json:"t,omitempty"`
-	Session    string            `json:"-"`
-	Version    string            `json:"v,omitempty"`
-	Unchanged  bool              `json:"u,omitempty"`
-	Polling    bool              `json:"p,omitempty"`
-	Status     string            `json:"q"`
-	UpdatedAt  int64             `json:"a"`
-	Containers []DockerContainer `json:"c"`
+	CanEdit           bool              `json:"can_edit,omitempty"`
+	DisabledReason    string            `json:"disabled_reason,omitempty"`
+	MonitoringSkipped int               `json:"monitoring_skipped,omitempty"`
+	Manage            bool              `json:"manage,omitempty"`
+	Summary           *[4]int           `json:"summary,omitempty"`
+	EventEpoch        uint64            `json:"-"`
+	EventLoss         uint64            `json:"-"`
+	EngineDown        bool              `json:"-"`
+	ServerTime        int64             `json:"server_time,omitempty"`
+	Session           string            `json:"-"`
+	Version           string            `json:"version,omitempty"`
+	Unchanged         bool              `json:"unchanged,omitempty"`
+	Polling           bool              `json:"polling,omitempty"`
+	Status            string            `json:"status"`
+	UpdatedAt         int64             `json:"updated_at"`
+	Containers        []DockerContainer `json:"containers"`
 }
 
 // Immutable after publication. The holder is replaced on disconnect, and
@@ -54,10 +57,14 @@ type dockerSnapshot struct {
 	lastRequest time.Time
 }
 
-func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, manage bool) {
+func (s *Server) EnableDockerStream(stream pb.NezhaService_RequestTaskServer, manage bool, reason ...string) {
 	if h := s.taskStream.Load(); h != nil && h.s == stream {
+		var disabled string
+		if len(reason) > 0 {
+			disabled = reason[0]
+		}
 		h.docker.Store(&dockerSnapshot{
-			DockerInventory: DockerInventory{Status: "pending", Manage: manage},
+			DockerInventory: DockerInventory{Status: "pending", Manage: manage, DisabledReason: disabled},
 			owner:           s.GetUserID(), lastAttempt: time.Now(),
 		})
 	}
@@ -96,7 +103,7 @@ func validateRows(rows []DockerContainer) []DockerContainer {
 			rows[i].Mode = ""
 		}
 		size += len(r.Ports)
-		if size > (256<<10)+512*7 {
+		if size > 512<<10 {
 			return nil
 		}
 		if r.Created < 0 || r.Created > 253402300799 {

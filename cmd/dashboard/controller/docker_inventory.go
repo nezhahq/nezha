@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"encoding/hex"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -96,8 +98,32 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 	if tab {
 		return userSnapshot(view, c.Query("probe") == "1", version), nil
 	}
-	view = adminPage(view, callerIsAdmin(c), version, now)
+	view = dockerAccess(c, id, view, version, now)
 	return &view, nil
+}
+
+func dockerAccess(c *gin.Context, id uint64, view model.DockerInventory, version string, now time.Time) model.DockerInventory {
+	admin := callerIsAdmin(c)
+	v := adminPage(view, admin, version, now)
+	if admin {
+		v.MonitoringSkipped = singleton.DockerAlertSkipped(id)
+	}
+	if v.Status != "ready" {
+		return v
+	}
+	switch {
+	case !admin:
+		v.DisabledReason = "not_admin"
+	case !v.Manage:
+		if v.DisabledReason == "" {
+			v.DisabledReason = "read_only"
+		}
+	case !protectedDockerTransport(c):
+		v.DisabledReason = "transport"
+	default:
+		v.CanEdit = true
+	}
+	return v
 }
 
 // Both inventory endpoints reauthorize each read. Only a matching version
@@ -156,10 +182,14 @@ func setDockerVisibility(c *gin.Context) (any, error) {
 
 // Forwarded headers alone cannot attest a protected browser connection.
 func composeTransport(c *gin.Context, uid uint64) bool {
-	r := c.Request
-	if ids := r.Header.Values("X-Nezha-User"); len(ids) != 1 || ids[0] != strconv.FormatUint(uid, 10) {
+	if ids := c.Request.Header.Values("X-Nezha-User"); len(ids) != 1 || ids[0] != strconv.FormatUint(uid, 10) {
 		return false
 	}
+	return protectedDockerTransport(c)
+}
+
+func protectedDockerTransport(c *gin.Context) bool {
+	r := c.Request
 	if r.TLS != nil {
 		return true
 	}
@@ -175,7 +205,7 @@ func composeTransport(c *gin.Context, uid uint64) bool {
 	return net.ParseIP(host).IsLoopback() && net.ParseIP(c.RemoteIP()).IsLoopback()
 }
 
-func controlDocker(c *gin.Context) (*singleton.DockerReply, error) {
+func controlDocker(c *gin.Context) (result *singleton.DockerReply, err error) {
 	c.Header("Cache-Control", "private, no-store")
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	var op singleton.DockerOperation
@@ -183,12 +213,41 @@ func controlDocker(c *gin.Context) (*singleton.DockerReply, error) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 	uid := getUid(c)
+	start := time.Now()
+	defer func() {
+		entry := dockerAudit(uid, id, op, result)
+		entry.DurationMs = time.Since(start).Milliseconds()
+		if singleton.DB != nil {
+			if e := singleton.DB.Create(&entry).Error; e != nil {
+				log.Printf("NEZHA>> docker audit write failed: %v", e)
+			}
+		}
+	}()
 	exp, ok := jwt.ExtractClaims(c)["exp"].(float64)
-	if !ok || op.Action == "compose" && !composeTransport(c, uid) {
+	if !ok || (op.Action == "compose" || op.Action == "run") && !composeTransport(c, uid) {
 		return nil, singleton.Localizer.ErrorT("permission denied")
 	}
 	ctx, cancel := context.WithDeadline(c.Request.Context(), time.Unix(int64(exp), 0))
 	defer cancel()
 	defer registerStreamConnection(c, cancel)()
 	return singleton.ControlDocker(ctx, id, uid, c.GetString(jwtClaimKeyID), op)
+}
+
+// Use the existing audit table and retention policy. Never persist request bodies,
+// arbitrary action strings, raw Agent errors or confirmation credentials.
+func dockerAudit(uid, id uint64, op singleton.DockerOperation, reply *singleton.DockerReply) model.MCPAuditLog {
+	entry := model.MCPAuditLog{UserID: uid, ServerID: id, Tool: "docker.invalid", Outcome: "denied"}
+	switch op.Action {
+	case "start", "stop", "restart", "delete", "compose", "run", "port", "policy":
+		entry.Tool = "docker." + op.Action
+	}
+	if len(op.ID) == 64 {
+		if _, err := hex.DecodeString(op.ID); err == nil {
+			entry.Target = op.ID
+		}
+	}
+	if reply != nil {
+		entry.Outcome = reply.Code
+	}
+	return entry
 }

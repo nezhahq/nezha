@@ -266,7 +266,7 @@ func AlertSentinelStart() {
 		alertsStore[alert.ID] = make(map[uint64][]model.TimedAlertPoint)
 		alertsPrevState[alert.ID] = make(map[uint64]uint8)
 		alertsLastMetricSeq[alert.ID] = make(map[uint64]uint64)
-		if alert.DockerTarget() != 0 {
+		if alert.ValidDockerRule() {
 			continue
 		}
 		if !alert.IsSafeToEvaluate() {

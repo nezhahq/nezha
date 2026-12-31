@@ -15,15 +15,15 @@ import (
 const fleetBatch = 32
 
 type fleetNode struct {
-	ID   uint64 `json:"i"`
-	Name string `json:"n"`
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
 	model.DockerInventory
 }
 
 type fleetPage struct {
-	Disabled bool        `json:"d,omitempty"`
-	Nodes    []fleetNode `json:"z"`
-	Next     uint64      `json:"x,omitempty"`
+	Disabled bool        `json:"disabled,omitempty"`
+	Nodes    []fleetNode `json:"nodes"`
+	Next     uint64      `json:"next,omitempty"`
 }
 
 // Version hints are not a selection or an authorization grant.
@@ -77,7 +77,7 @@ func dockerFleet(c *gin.Context) (*fleetPage, error) {
 			result.Next = result.Nodes[fleetBatch-1].ID
 			break
 		}
-		v := adminPage(s.DockerInventory(now), callerIsAdmin(c), versions[id], now)
+		v := dockerAccess(c, id, s.DockerInventory(now), versions[id], now)
 		if v.Status != "ready" {
 			v.Polling = false
 		}

@@ -23,14 +23,14 @@ func dockerFeature(ctx context.Context, key, version string) bool {
 }
 
 func dockerNegotiated(ctx context.Context) bool {
-	return singleton.Conf != nil && dockerFeature(ctx, dockerCapability, "1")
+	return singleton.Conf != nil && dockerFeature(ctx, dockerCapability, "2")
 }
 
 func dockerHeader(ctx context.Context) metadata.MD {
 	if !dockerNegotiated(ctx) {
 		return nil
 	}
-	return metadata.Pairs(dockerCapability, "1", "nezha-docker-control", "1")
+	return metadata.Pairs(dockerCapability, "2", "nezha-docker-control", "1")
 }
 
 func offerDocker(c context.Context) {
@@ -55,7 +55,20 @@ func bindDocker(server *model.Server, stream pb.NezhaService_RequestTaskServer) 
 	if !dockerNegotiated(ctx) {
 		return false
 	}
-	server.EnableDockerStream(stream, dockerFeature(ctx, "nezha-docker-control", "1") && protectedDockerPeer(ctx))
+	manage := dockerFeature(ctx, "nezha-docker-control", "1") && protectedDockerPeer(ctx)
+	var reason string
+	if !manage {
+		reason = "read_only"
+		for _, code := range []string{"proxy", "commands_disabled", "agent_transport"} {
+			if dockerFeature(ctx, "nezha-docker-reason", code) {
+				reason = code
+			}
+		}
+		if !protectedDockerPeer(ctx) {
+			reason = "agent_transport"
+		}
+	}
+	server.EnableDockerStream(stream, manage, reason)
 	return true
 }
 
@@ -68,7 +81,7 @@ func (protocol dockerProtocol) observe(server *model.Server, stream pb.NezhaServ
 	switch r.GetType() {
 	case singleton.DockerControlType:
 		if r.GetId() == 0 && server.CurrentDockerStream(stream) {
-			singleton.DockerResult(server, r.GetData())
+			singleton.DockerResult(server, r.Payload)
 		}
 	case model.TaskTypeKeepalive, dockerReportV2:
 		if server.ReceiveDocker(stream, r, time.Now()) {

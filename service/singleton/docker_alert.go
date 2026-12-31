@@ -1,22 +1,29 @@
 package singleton
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"github.com/nezhahq/nezha/model"
 	"log"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nezhahq/nezha/model"
+	"gorm.io/gorm"
 )
 
 type dockerWatchKey struct {
-	rule *model.AlertRule
-	name string
+	rule, server uint64
+	name         string
 }
 type dockerWatch struct {
+	rule                         *model.AlertRule
+	owner                        uint64
+	dirty, stored                bool
 	epoch, loss                  uint64
 	id, session                  string
 	since, last, coverage, retry time.Time
@@ -26,14 +33,17 @@ type dockerWatch struct {
 	partial                      bool
 	incident                     uint64
 	cancel                       context.CancelFunc
-	result                       chan bool
 	sending                      bool
 }
 type dockerMonitor struct {
+	mu          sync.Mutex
+	db          *gorm.DB
+	removed     []model.DockerAlertState
 	watches     map[dockerWatchKey]*dockerWatch
 	slots       chan struct{}
 	serial      uint64
 	nextWarning time.Time
+	skipped     atomic.Pointer[map[uint64]int]
 }
 
 const dockerWatchLimit = 4096
@@ -45,8 +55,14 @@ type dockerCoverage struct {
 var dockerBusy atomic.Bool
 var dockerAlerts dockerMonitor
 
-// Share the native cadence. No worker or queue when there are no rules.
-// Take only immutable rule references, never hold host locks across scans or HTTP.
+func DockerAlertSkipped(serverID uint64) int {
+	if counts := dockerAlerts.skipped.Load(); counts != nil {
+		return (*counts)[serverID]
+	}
+	return 0
+}
+
+// Share the native cadence. Never hold rule or server locks across scans or HTTP.
 func scheduleDockerAlerts() {
 	if Conf == nil || !dockerBusy.CompareAndSwap(false, true) {
 		return
@@ -59,9 +75,14 @@ func scheduleDockerAlerts() {
 		}
 	}
 	AlertsLock.RUnlock()
-	if len(rules) == 0 && len(dockerAlerts.watches) == 0 {
-		dockerBusy.Store(false)
-		return
+	if len(rules) == 0 {
+		dockerAlerts.mu.Lock()
+		idle := dockerAlerts.watches != nil && len(dockerAlerts.watches) == 0 && len(dockerAlerts.removed) == 0
+		dockerAlerts.mu.Unlock()
+		if idle {
+			dockerBusy.Store(false)
+			return
+		}
 	}
 	go func() {
 		defer dockerBusy.Store(false)
@@ -78,102 +99,146 @@ func dockerObservation(s *model.Server, now time.Time) model.DockerInventory {
 	return s.DockerInventory(now)
 }
 
+// Use the same owner / administrator and include / exclude checks as host alerts.
+func dockerCovers(a *model.AlertRule, s *model.Server) bool {
+	rule := a.Rules[0]
+	if rule.Ignore[s.ID] != (rule.Cover == model.RuleCoverIgnoreAll) {
+		return false
+	}
+	UserLock.RLock()
+	user, ok := UserInfoMap[a.UserID]
+	UserLock.RUnlock()
+	return ok && (user.Role.IsAdmin() || a.UserID == s.GetUserID())
+}
+
 type dockerSample struct {
-	server *model.Server
-	view   *model.DockerInventory
-	rows   []model.DockerContainer
+	server       *model.Server
+	view         model.DockerInventory
+	quiet        []dockerWatchKey
+	demand, free int
+}
+
+func matchesDocker(p *model.DockerCondition, r model.DockerContainer) bool {
+	return (p.Name == "" || p.Name == r.Name) && (p.Image == "" || p.Image == r.Image)
+}
+
+func (s *dockerSample) targets(p *model.DockerCondition) []model.DockerContainer {
+	if p.Kind == "engine" {
+		return []model.DockerContainer{{}}
+	}
+	if s.view.Status == "ready" {
+		return s.view.Containers
+	}
+	return nil
 }
 
 func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCoverage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var coverage dockerCoverage
+	byID := make(map[uint64]*model.AlertRule, len(rules))
+	for _, a := range rules {
+		if a.ValidDockerRule() {
+			byID[a.ID] = a
+		}
+	}
 	if m.watches == nil {
-		m.watches = make(map[dockerWatchKey]*dockerWatch)
+		if m == &dockerAlerts {
+			m.db = DB
+		}
+		if err := m.restore(byID); err != nil {
+			log.Printf("NEZHA>> Cannot load Docker alert state: %v", err)
+			return coverage
+		}
 		m.slots = make(chan struct{}, 4)
 	}
 	observedAt := time.Now()
-	views := make(map[*model.Server]*model.DockerInventory)
-	scans := make(map[*model.AlertRule]*dockerSample, len(rules))
-	queue := make([]*model.AlertRule, 0, len(rules))
-	var engine [1]model.DockerContainer
-	for _, a := range rules {
-		id := a.DockerTarget()
-		if id == 0 {
-			continue
-		}
-		server, ok := ServerShared.Get(id)
-		if !ok || server == nil || !userIsAdmin(a.UserID) {
-			continue
-		}
-		if views[server] == nil {
-			view := dockerObservation(server, observedAt)
-			views[server] = &view
-		}
-		s := &dockerSample{server: server, view: views[server]}
-		scans[a] = s
-		if a.Rules[0].Docker.Kind == "engine" {
-			s.rows = engine[:]
-		} else if s.view.Status == "ready" {
-			s.rows = s.view.Containers
-		}
-		queue = append(queue, a)
-	}
+	hosts := ServerShared.GetList()
 	for k, w := range m.watches {
-		if scans[k.rule] == nil {
-			if w.cancel != nil {
-				w.cancel()
+		server, rule := hosts[k.server], byID[k.rule]
+		if server == nil || rule == nil || !rule.UpdatedAt.Equal(w.rule.UpdatedAt) ||
+			w.owner != server.GetUserID() || !dockerCovers(rule, server) {
+			m.drop(k)
+			continue
+		}
+		w.rule = rule
+	}
+
+	servers := make(map[uint64]*dockerSample)
+	var ordered []*dockerSample
+	for id, server := range hosts {
+		if server == nil {
+			continue
+		}
+		for _, a := range byID {
+			if !dockerCovers(a, server) {
+				continue
 			}
-			delete(m.watches, k)
+			s := servers[id]
+			if s == nil {
+				s = &dockerSample{server: server, view: dockerObservation(server, observedAt)}
+				servers[id] = s
+				ordered = append(ordered, s)
+			}
+			p := a.Rules[0].Docker
+			for _, row := range s.targets(p) {
+				if matchesDocker(p, row) && m.watches[dockerWatchKey{a.ID, id, row.Name}] == nil {
+					s.demand++
+				}
+			}
 		}
 	}
-	// Admit one new container per rule per round. Each row is scanned once,
-	// and existing incidents stay tracked even when the budget is full.
-	for len(queue) > 0 {
-		next := queue[:0]
-		for _, a := range queue {
-			s, p := scans[a], a.Rules[0].Docker
-			skipped := 0
-			for len(s.rows) > 0 {
-				r := s.rows[0]
-				s.rows = s.rows[1:]
-				if p.Name != "" && p.Name != r.Name || p.Image != "" && p.Image != r.Image {
-					continue
-				}
-				k := dockerWatchKey{a, r.Name}
-				if w := m.watches[k]; w != nil {
-					m.visit(s, k, w, r, now)
-					continue
-				}
-				if len(m.watches) >= dockerWatchLimit {
-					skipped++
-					continue
-				}
-				w := &dockerWatch{}
-				m.watches[k] = w
-				m.visit(s, k, w, r, now)
-				if len(s.rows) > 0 {
-					next = append(next, a)
-				}
-				break
-			}
-			if skipped > 0 {
-				coverage.skipped += skipped
-				coverage.limited++
-			}
+	// Reserve open incidents and pending faults first. Divide remaining space
+	// between servers, lending unused shares to busier servers.
+	remaining := dockerWatchLimit
+	for k, w := range m.watches {
+		s := servers[k.server]
+		if s == nil {
+			m.drop(k)
+		} else if w.active || w.partial || w.cancel != nil || !w.since.IsZero() {
+			remaining--
+		} else {
+			s.quiet = append(s.quiet, k)
+			s.demand++
 		}
-		queue = next
 	}
-	// Unvisited objects are the difference. No per-rule copy of every name.
+	slices.SortFunc(ordered, func(a, b *dockerSample) int {
+		if a.demand != b.demand {
+			return a.demand - b.demand
+		}
+		return cmp.Compare(a.server.ID, b.server.ID)
+	})
+	for i, s := range ordered {
+		share := min(s.demand, remaining/(len(ordered)-i))
+		remaining -= share
+		for len(s.quiet) > share {
+			m.drop(s.quiet[len(s.quiet)-1])
+			s.quiet = s.quiet[:len(s.quiet)-1]
+		}
+		s.free = share - len(s.quiet)
+	}
+	skipped := make(map[uint64]int)
+	for _, s := range ordered {
+		c := m.scan(s, rules, byID, now)
+		coverage.skipped += c.skipped
+		coverage.limited += c.limited
+		if c.skipped > 0 {
+			skipped[s.server.ID] = c.skipped
+		}
+	}
+	m.skipped.Store(&skipped)
 	for k, w := range m.watches {
 		if w.last.Equal(now) {
 			continue
 		}
-		s := scans[k.rule]
-		if s.view.Status == "ready" && k.rule.Rules[0].Docker.Kind != "missing" && !w.active && !w.partial && w.cancel == nil {
-			delete(m.watches, k)
+		s := servers[k.server]
+		if s.view.Status == "ready" && w.rule.Rules[0].Docker.Kind != "missing" && !w.active && !w.partial && w.cancel == nil {
+			m.drop(k)
 		} else {
 			m.visit(s, k, w, model.DockerContainer{}, now)
 		}
 	}
+	m.flush()
 	if coverage.skipped > 0 && !now.Before(m.nextWarning) {
 		log.Printf("NEZHA>> Docker alert coverage incomplete: tracked=%d limit=%d affected_rules=%d skipped=%d", len(m.watches), dockerWatchLimit, coverage.limited, coverage.skipped)
 		m.nextWarning = now.Add(time.Minute)
@@ -184,21 +249,72 @@ func (m *dockerMonitor) tick(rules []*model.AlertRule, now time.Time) dockerCove
 	return coverage
 }
 
+// Admit one new target per rule per round within this server's budget.
+func (m *dockerMonitor) scan(s *dockerSample, rules []*model.AlertRule, byID map[uint64]*model.AlertRule, now time.Time) dockerCoverage {
+	var coverage dockerCoverage
+	type cursor struct {
+		a    *model.AlertRule
+		rows []model.DockerContainer
+	}
+	var queue []cursor
+	for _, a := range rules {
+		if a != nil && byID[a.ID] == a && dockerCovers(a, s.server) {
+			queue = append(queue, cursor{a, s.targets(a.Rules[0].Docker)})
+		}
+	}
+	for len(queue) > 0 {
+		next := queue[:0]
+		for _, c := range queue {
+			skipped := 0
+			for len(c.rows) > 0 {
+				row := c.rows[0]
+				c.rows = c.rows[1:]
+				if !matchesDocker(c.a.Rules[0].Docker, row) {
+					continue
+				}
+				k := dockerWatchKey{c.a.ID, s.server.ID, row.Name}
+				if w := m.watches[k]; w != nil {
+					m.visit(s, k, w, row, now)
+					continue
+				}
+				if s.free == 0 {
+					skipped++
+					continue
+				}
+				w := &dockerWatch{rule: c.a, owner: s.server.GetUserID()}
+				m.watches[k] = w
+				s.free--
+				m.visit(s, k, w, row, now)
+				if len(c.rows) > 0 {
+					next = append(next, c)
+				}
+				break
+			}
+			if skipped > 0 {
+				coverage.skipped += skipped
+				coverage.limited++
+			}
+		}
+		queue = next
+	}
+	return coverage
+}
+
 func (m *dockerMonitor) visit(s *dockerSample, k dockerWatchKey, w *dockerWatch, r model.DockerContainer, now time.Time) {
 	if paused, deleted := pausedDocker(s.server.ID, k.name, now); k.name != "" && paused {
-		if w.cancel != nil {
-			w.cancel()
-		}
 		if deleted {
-			delete(m.watches, k)
+			m.drop(k)
 		} else {
+			if w.cancel != nil {
+				w.cancel()
+			}
 			w.last = now
 			w.since = time.Time{}
 			w.coverage = time.Time{}
 		}
 		return
 	}
-	known, bad := w.observe(k.rule.Rules[0], *s.view, r, now)
+	known, bad := w.observe(w.rule.Rules[0], s.view, r, now)
 	m.transition(k, w, s.server, known, bad, now)
 }
 
@@ -217,6 +333,7 @@ func (w *dockerWatch) observe(rule *model.Rule, v model.DockerInventory, r model
 	if r.ID != "" && w.id != r.ID {
 		gap = true
 		w.id = r.ID
+		w.dirty = true
 	}
 	if gap {
 		w.since = time.Time{}
@@ -285,7 +402,7 @@ func restartCount(raw string, now, window int64) (int, bool) {
 	return count, true
 }
 
-// One delivery owns the ledger until the result channel hands it back.
+// One delivery owns the ledger until completion under the monitor lock.
 // Keep only current group members and never retain webhook configuration.
 type dockerDelivery struct {
 	alert    bool
@@ -328,31 +445,31 @@ func (d dockerDelivery) allowed() bool {
 	return d.guard == nil || d.guard()
 }
 
+func (w *dockerWatch) complete(ok bool, now time.Time) {
+	w.cancel()
+	w.cancel = nil
+	w.dirty = true
+	w.partial = !ok && len(w.receipts) > 0
+	if ok {
+		w.active = w.sending
+		w.backoff = 0
+		w.retry = time.Time{}
+		if !w.active {
+			w.incident = 0
+			w.receipts = nil
+		}
+	} else {
+		w.backoff = notificationRetryDelay(w.backoff)
+		w.retry = now.Add(w.backoff)
+	}
+}
+
 func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *model.Server, known, bad bool, now time.Time) {
 	if w.cancel != nil {
-		select {
-		case ok := <-w.result:
+		if !known || bad != w.sending {
 			w.cancel()
-			w.cancel = nil
-			w.partial = !ok && len(w.receipts) > 0
-			if ok {
-				w.active = w.sending
-				w.backoff = 0
-				w.retry = time.Time{}
-				if !w.active {
-					w.incident = 0
-					w.receipts = nil
-				}
-			} else {
-				w.backoff = notificationRetryDelay(w.backoff)
-				w.retry = now.Add(w.backoff)
-			}
-		default:
-			if !known || bad != w.sending {
-				w.cancel()
-			}
-			return
 		}
+		return
 	}
 	if !known {
 		return
@@ -388,7 +505,7 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 		m.serial++
 		w.incident = m.serial
 	}
-	a := k.rule
+	a := w.rule
 	phase := "ALERT"
 	if !bad {
 		phase = "RECOVERED"
@@ -399,16 +516,13 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 	}
 	message := fmt.Sprintf("[Docker %s] %s · rule #%d · server #%d%s", phase, a.Rules[0].Docker.Kind, a.ID, server.ID, target)
 	label := fmt.Sprintf("docker-%d-%d-%d-%t", a.ID, server.ID, w.incident, bad)
-	owner := server.GetUserID()
+	owner := w.owner
 	guard := func() bool {
-		if !userIsAdmin(a.UserID) {
-			return false
-		}
 		if paused, _ := pausedDocker(server.ID, k.name, time.Now()); paused {
 			return false
 		}
 		current, ok := ServerShared.Get(server.ID)
-		if !ok || current == nil || current.GetUserID() != owner {
+		if !ok || current == nil || current.GetUserID() != owner || !dockerCovers(a, current) {
 			return false
 		}
 		AlertsLock.RLock()
@@ -420,10 +534,16 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 	}
 	delivery := dockerDelivery{bad, w.receipts, guard}
 	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), dockerDeliveryKey{}, delivery), 30*time.Second)
-	result := make(chan bool, 1)
-	w.sending, w.cancel, w.result = bad, cancel, result
+
+	w.sending, w.cancel = bad, cancel
 	go func() {
 		defer func() { <-m.slots }()
-		result <- guard() && NotificationShared.sendNotification(ctx, a.NotificationGroupID, message, label)
+		ok := guard() && NotificationShared.sendNotification(ctx, a.NotificationGroupID, message, label)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		w.complete(ok, time.Now())
+		if m.watches[k] == w {
+			m.flush()
+		}
 	}()
 }

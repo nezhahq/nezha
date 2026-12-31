@@ -2,7 +2,7 @@ package singleton
 
 import (
 	"context"
-	"encoding/json"
+	"google.golang.org/protobuf/proto"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +13,7 @@ import (
 )
 
 func TestDockerControlInFlight(t *testing.T) {
-	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason", "source", "source-demoted", "source-path", "source-index", "edit", "unexpected-source"}
+	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason", "source", "source-run", "source-demoted", "source-path", "source-index", "edit", "unexpected-source"}
 	reasons := []string{"compose_labels", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe"}
 	files := []string{"compose.yml", "site override.yaml"}
 	for _, scenario := range append(scenarios, reasons...) {
@@ -30,8 +30,9 @@ func TestDockerControlInFlight(t *testing.T) {
 			op := DockerOperation{ID: strings.Repeat("a", 64), Name: "app", Action: "restart"}
 			preview := strings.HasPrefix(scenario, "compose_") || scenario == "private-reason"
 			now := time.Now()
-			data := `{"f":[{"i":"` + op.ID + `","n":"app","g":"repo","s":"running","o":true}]}`
-			s.ReceiveDocker(stream, &pb.TaskResult{Successful: true, Id: 1, Type: 0x444f4302, Data: data}, now)
+			data, marshalErr := proto.Marshal(&pb.DockerReport{Full: true, Sampled: now.Unix(), Rows: []*pb.DockerRow{{Id: op.ID, Name: "app", Image: "repo", State: "running", Compose: scenario != "source-run"}}})
+			require.NoError(t, marshalErr)
+			s.ReceiveDocker(stream, &pb.TaskResult{Successful: true, Id: 1, Type: 0x444f4302, Payload: data}, now)
 			loading := strings.HasPrefix(scenario, "source")
 			if scenario == "source" {
 				// Administrators retain native control during a transfer. Ownership
@@ -41,7 +42,9 @@ func TestDockerControlInFlight(t *testing.T) {
 				transfer.mu.Unlock()
 			}
 			revision := strings.Repeat("a", 64)
-			if preview || loading || scenario == "edit" {
+			if scenario == "source-run" {
+				op.Action = "run"
+			} else if preview || loading || scenario == "edit" {
 				op.Action, op.File = "compose", 1
 				if scenario == "edit" {
 					op.Revision, op.YAML = revision, strings.Repeat("x", 65536)
@@ -62,11 +65,11 @@ func TestDockerControlInFlight(t *testing.T) {
 				r, err := ControlDocker(ctx, 7, 5, "login", op)
 				done <- outcome{r, err}
 			}()
-			var req DockerRequest
+			var req pb.DockerCommand
 			select {
 			case task := <-stream.tasks:
-				require.NoError(t, json.Unmarshal([]byte(task.Data), &req))
-				require.Equal(t, op.File, req.File)
+				require.NoError(t, proto.Unmarshal(task.Payload, &req))
+				require.Equal(t, int32(op.File), req.File)
 				require.Empty(t, req.Confirm)
 				require.Empty(t, req.Token)
 			case <-ctx.Done():
@@ -93,15 +96,18 @@ func TestDockerControlInFlight(t *testing.T) {
 				cancel()
 			}
 			if scenario != "timeout" {
-				DockerResult(s, `{"request":"stale","code":"refused"}`)
-				reply := DockerReply{Request: req.Request, Code: "done", Reason: "compose_path", Replicas: 3, Files: files}
+				stale, _ := proto.Marshal(&pb.DockerResponse{Request: "stale", Code: "refused"})
+				DockerResult(s, stale)
+				reply := &pb.DockerResponse{Project: "demo", Service: "web", Affected: []string{"app"}, Request: req.Request, WorkDir: "/opt/stack", Code: "done", Reason: "compose_path", Replicas: 3, Files: files}
 				if scenario == "source-path" {
 					reply.Files = []string{files[0], "/private/site.yaml"}
 				} else if scenario == "source-index" {
 					reply.Files = files[:1]
 				}
-				reply.YAML, reply.Revision = strings.Repeat("x", 65536), revision
-				if loading || scenario == "unexpected-source" {
+				reply.Yaml, reply.Revision = strings.Repeat("x", 65536), revision
+				if scenario == "source-run" {
+					reply.Code, reply.Yaml = "source", `{"image":"demo"}`
+				} else if loading || scenario == "unexpected-source" {
 					reply.Code, reply.Compose = "source", true
 				} else if scenario == "edit" {
 					reply.Code, reply.Compose, reply.Token = "preview", true, strings.Repeat("a", 32)
@@ -114,9 +120,9 @@ func TestDockerControlInFlight(t *testing.T) {
 						reply.Reason = "compose_path: /private/file.yml"
 					}
 				}
-				raw, err := json.Marshal(reply)
+				raw, err := proto.Marshal(reply)
 				require.NoError(t, err)
-				DockerResult(s, string(raw))
+				DockerResult(s, raw)
 				if scenario == "stream" {
 					cancel()
 				}
@@ -136,11 +142,15 @@ func TestDockerControlInFlight(t *testing.T) {
 				return
 			}
 			switch scenario {
+			case "source-run":
+				require.NoError(t, result.err)
+				require.Equal(t, &DockerReply{Code: "source", YAML: `{"image":"demo"}`, Revision: revision}, result.reply)
 			case "source":
 				require.NoError(t, result.err)
 				require.Equal(t, 65536, len(result.reply.YAML))
 				require.Equal(t, revision, result.reply.Revision)
 				require.Equal(t, files, result.reply.Files)
+				require.Equal(t, "/opt/stack", result.reply.WorkDir)
 				require.Equal(t, 3, result.reply.Replicas)
 				require.Empty(t, result.reply.Reason)
 			case "source-demoted", "source-path", "source-index", "unexpected-source":
@@ -151,6 +161,7 @@ func TestDockerControlInFlight(t *testing.T) {
 				require.Empty(t, result.reply.YAML)
 				require.Empty(t, result.reply.Revision)
 				require.Empty(t, result.reply.Files)
+				require.Empty(t, result.reply.WorkDir)
 				require.Equal(t, 3, result.reply.Replicas)
 				op.Token = result.reply.Token
 				require.NotEmpty(t, op.Token)
@@ -176,5 +187,24 @@ func TestDockerControlInFlight(t *testing.T) {
 				require.True(t, result.reply == nil || result.reply.Code != "done")
 			}
 		})
+	}
+}
+
+func TestComposeRemovalRequiresVerifiedDeployment(t *testing.T) {
+	scope := composeScope{"site", "web", 2, []string{"web-1", "web-2", "web-3"}}
+	for _, code := range []string{"uncertain", "reverted", "refused", "done"} {
+		r := &pb.DockerResponse{Code: code, Project: "site", Service: "web", Replicas: 2, Affected: scope.members, Removed: []string{"web-3"}}
+		for _, n := range scope.members {
+			pauseDocker(42, n, false)
+		}
+		require.Equal(t, code, scope.complete(42, r).Code)
+		for _, name := range []string{"web-1", "web-2", "web-3", "other"} {
+			active, retire := pausedDocker(42, name, time.Now())
+			require.Equal(t, code == "done" && name == "web-3", active && retire)
+		}
+		clearPause(42, "web-3")
+		r.Code = "done"
+		r.Removed = []string{"other"}
+		require.Equal(t, "uncertain", scope.complete(42, r).Code)
 	}
 }

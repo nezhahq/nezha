@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"google.golang.org/protobuf/proto"
 	"maps"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,17 +34,17 @@ type DockerOperation struct {
 	Token    string `json:"token,omitempty"`
 	Confirm  string `json:"confirm,omitempty"`
 }
-type DockerRequest struct {
-	DockerOperation
-	Request string
-	Expires int64
-}
 type DockerReply struct {
+	Project  string   `json:"project,omitempty"`
+	Affected []string `json:"affected,omitempty"`
+	Added    []string `json:"added,omitempty"`
+	Removed  []string `json:"removed,omitempty"`
+	WorkDir  string   `json:"work_dir,omitempty"`
+	Service  string   `json:"service,omitempty"`
 	Files    []string `json:"files,omitempty"`
 	Replicas int      `json:"replicas,omitempty"`
 	YAML     string   `json:"yaml,omitempty"`
 	Revision string   `json:"revision,omitempty"`
-	Request  string   `json:"request,omitempty"`
 	Code     string   `json:"code"`
 	Token    string   `json:"token,omitempty"`
 	Before   string   `json:"before,omitempty"`
@@ -54,9 +56,10 @@ type DockerReply struct {
 type pendingDocker struct {
 	stream   pb.NezhaService_RequestTaskServer
 	request  string
-	response chan DockerReply
+	response chan *pb.DockerResponse
 }
 type dockerTicket struct {
+	scope              *composeScope
 	token              string
 	digest             [32]byte
 	user, owner, epoch uint64
@@ -79,9 +82,9 @@ var revisionPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 var safeValue = regexp.MustCompile("^[a-z0-9.-]*$")
 var composeBasename = regexp.MustCompile(`(?i)^[^/\\[:cntrl:]]*\.ya?ml$`)
 
-func DockerResult(server *model.Server, raw string) {
-	var r DockerReply
-	if len(raw) > DockerControlLimit || json.Unmarshal([]byte(raw), &r) != nil {
+func DockerResult(server *model.Server, raw []byte) {
+	r := new(pb.DockerResponse)
+	if len(raw) > DockerControlLimit || proto.Unmarshal(raw, r) != nil {
 		return
 	}
 	operations.Lock()
@@ -94,10 +97,10 @@ func DockerResult(server *model.Server, raw string) {
 	}
 }
 func (op DockerOperation) valid() bool {
-	if len(op.ID) != 64 || len(op.Name) > 255 || len(op.Token) > 64 || len(op.Value) > 20 || !safeValue.MatchString(op.Value) {
+	if op.Old < 0 || op.Old > 65535 || len(op.ID) != 64 || len(op.Name) > 255 || len(op.Token) > 64 || len(op.Value) > 20 || !safeValue.MatchString(op.Value) {
 		return false
 	}
-	if op.Action == "compose" {
+	if op.Action == "compose" || op.Action == "run" && op.File == 0 {
 		return op.File >= 0 && op.File < maxComposeFiles && op.Old == 0 && op.Value == "" && op.Confirm == "" &&
 			(op.YAML == "" && op.Revision == "" && op.Token == "" || validSource(op.YAML, op.Revision))
 	}
@@ -151,7 +154,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 					return row.Compose != nil && *row.Compose
 				case "delete":
 					return row.State == "exited"
-				case "policy", "port":
+				case "policy", "port", "run":
 					return row.Compose != nil && !*row.Compose
 				}
 				return true
@@ -166,15 +169,15 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, invalidDocker
 	}
-	p := pendingDocker{stream, hex.EncodeToString(nonce[:]), make(chan DockerReply, 1)}
+	p := pendingDocker{stream, hex.EncodeToString(nonce[:]), make(chan *pb.DockerResponse, 1)}
 	direct := op.Confirm != "" && op.Token == ""
 	execute := direct || op.Token != ""
-	loading := op.Action == "compose" && op.YAML == ""
+	loading := (op.Action == "compose" || op.Action == "run") && op.YAML == ""
 	var key dockerTicket
 	if direct {
 		op.Confirm = ""
 	} else if !loading {
-		key = dockerTicket{op.Token, op.digest(login), user, owner, epoch, v.Session, time.Time{}}
+		key = dockerTicket{token: op.Token, digest: op.digest(login), user: user, owner: owner, epoch: epoch, session: v.Session}
 	}
 	operations.Lock()
 	now := time.Now()
@@ -185,8 +188,8 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	}
 	if op.Token != "" {
 		plan := operations.plans[id]
-		key.until = plan.until
-		if key != plan {
+		key.until, key.scope = plan.until, plan.scope
+		if key != plan || !now.Before(plan.until) {
 			operations.Unlock()
 			return nil, invalidDocker
 		}
@@ -196,8 +199,11 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	operations.Unlock()
 	defer func() { operations.Lock(); delete(operations.pending, id); operations.Unlock() }()
 
-	request := DockerRequest{op, p.request, now.Unix() + 8}
-	raw, _ := json.Marshal(request)
+	request := &pb.DockerCommand{Request: p.request, Expires: now.Unix() + 8, Id: op.ID, Name: op.Name, Action: op.Action, Old: int32(op.Old), Value: op.Value, Token: op.Token, Confirm: op.Confirm, File: int32(op.File), Revision: op.Revision, Yaml: op.YAML}
+	raw, err := proto.Marshal(request)
+	if err != nil || len(raw) > DockerControlLimit {
+		return nil, invalidDocker
+	}
 	// A metadata edit replaces the Server pointer but preserves the live
 	// stream. Never accept a different session, even after ownership rollback.
 	authorize := func(dispatch bool) (func(), error) {
@@ -213,14 +219,18 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			return nil, invalidDocker
 		}
 		if dispatch && execute {
-			pauseDocker(id, op.Name, false)
-			if op.Action == "port" {
+			if key.scope != nil {
+				pauseDockerNames(id, key.scope.members, false)
+			} else {
+				pauseDocker(id, op.Name, false)
+			}
+			if op.Action == "port" || op.Action == "run" {
 				pauseDocker(id, "ndm-"+op.ID[:24], true)
 			}
 		}
 		return rel, nil
 	}
-	if s.QueueTaskGuarded(&pb.Task{Type: DockerControlType, Data: string(raw)}, func() (func(), error) { return authorize(true) }) != nil {
+	if s.QueueTaskGuarded(&pb.Task{Type: DockerControlType, Payload: raw}, func() (func(), error) { return authorize(true) }) != nil {
 		return nil, invalidDocker
 	}
 	unknown := func() (*DockerReply, error) {
@@ -243,7 +253,16 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 
 		switch r.Code {
 		case "source":
-			if !loading || !r.Compose || r.Replicas < 1 || op.File >= len(r.Files) || len(r.Files) > maxComposeFiles || !validSource(r.YAML, r.Revision) {
+			if !loading || r.Compose != (op.Action == "compose") || !validSource(r.Yaml, r.Revision) {
+				return nil, invalidDocker
+			}
+			if !r.Compose {
+				if !json.Valid([]byte(r.Yaml)) {
+					return nil, invalidDocker
+				}
+				return &DockerReply{Code: "source", YAML: r.Yaml, Revision: r.Revision}, nil
+			}
+			if r.Replicas < 1 || op.File >= len(r.Files) || len(r.Files) > maxComposeFiles {
 				return nil, invalidDocker
 			}
 			for _, file := range r.Files {
@@ -251,7 +270,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 					return nil, invalidDocker
 				}
 			}
-			return &DockerReply{Code: "source", Compose: true, YAML: r.YAML, Revision: r.Revision, Files: r.Files, Replicas: r.Replicas}, nil
+			return &DockerReply{Code: "source", WorkDir: r.WorkDir, Service: r.Service, Compose: true, YAML: r.Yaml, Revision: r.Revision, Files: r.Files, Replicas: int(r.Replicas)}, nil
 		case "preview":
 			if loading || execute || op.Action == "compose" && (!r.Compose || r.Replicas < 1) ||
 				len(r.Token) != 32 || len(r.Before) > 24 || len(r.After) > 24 || !safeValue.MatchString(r.Before+r.After+r.Token) {
@@ -259,7 +278,11 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			}
 			reply := &DockerReply{Code: r.Code, Token: r.Token, Compose: r.Compose}
 			if op.Action == "compose" {
-				reply.Replicas = r.Replicas
+				if !validMembers(r.Affected) || !slices.Contains(r.Affected, op.Name) || r.Replicas > 512 || !dockerMemberName.MatchString(r.Project) || !dockerMemberName.MatchString(r.Service) {
+					return nil, invalidDocker
+				}
+				key.scope = &composeScope{r.Project, r.Service, r.Replicas, r.Affected}
+				reply.Project, reply.Service, reply.Affected, reply.Replicas = r.Project, r.Service, r.Affected, int(r.Replicas)
 			} else {
 				reply.Before, reply.After = r.Before, r.After
 			}
@@ -273,11 +296,15 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			if !execute && r.Code != "refused" && r.Code != "conflict" {
 				return nil, invalidDocker
 			}
+			if execute && key.scope != nil {
+				return key.scope.complete(id, r), nil
+			}
 			if execute && (r.Code == "refused" || r.Code == "conflict") {
 				clearPause(id, op.Name)
 			}
 			if r.Code == "done" && op.Action == "delete" {
 				pauseDocker(id, op.Name, true)
+				retireDockerTargets(id, []string{op.Name})
 			}
 			if r.Code == "refused" && !execute {
 				switch r.Reason {
@@ -291,6 +318,10 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	return nil, invalidDocker
 }
 func pauseDocker(id uint64, name string, deleted bool) {
+	pauseDockerNames(id, []string{name}, deleted)
+}
+
+func pauseDockerNames(id uint64, targets []string, deleted bool) {
 	operations.Lock()
 	defer operations.Unlock()
 	now := time.Now()
@@ -302,8 +333,10 @@ func pauseDocker(id uint64, name string, deleted bool) {
 		operations.pauses[id] = make(map[string]dockerPause)
 	}
 	if names := operations.pauses[id]; names != nil {
-		if _, exists := names[name]; exists || len(names) < 64 {
-			names[name] = dockerPause{now.Add(55 * time.Second), deleted}
+		for _, name := range targets {
+			if _, exists := names[name]; exists || len(names) < 512 {
+				names[name] = dockerPause{now.Add(55 * time.Second), deleted}
+			}
 		}
 	}
 }
@@ -320,4 +353,69 @@ func clearPause(id uint64, name string) {
 	operations.Lock()
 	defer operations.Unlock()
 	delete(operations.pauses[id], name)
+}
+
+type composeScope struct {
+	project, service string
+	target           int32
+	members          []string
+}
+
+var dockerMemberName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+
+func validMembers(names []string) bool {
+	if len(names) > 512 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		if len(n) > 255 || !dockerMemberName.MatchString(n) || seen[n] {
+			return false
+		}
+		seen[n] = true
+	}
+	return true
+}
+
+// Only a verified change to the previewed service retires missing targets.
+func (s *composeScope) complete(id uint64, r *pb.DockerResponse) *DockerReply {
+	var retired []string
+	defer func() {
+		operations.Lock()
+		for _, n := range s.members {
+			delete(operations.pauses[id], n)
+		}
+		until := time.Now().Add(55 * time.Second)
+		if names := operations.pauses[id]; names != nil {
+			for _, n := range retired {
+				if len(names) < 512 {
+					names[n] = dockerPause{until, true}
+				}
+			}
+		}
+		operations.Unlock()
+		if len(retired) != 0 {
+			retireDockerTargets(id, retired)
+		}
+	}()
+	if r.Code != "done" {
+		return &DockerReply{Code: r.Code}
+	}
+	unknown := &DockerReply{Code: "uncertain"}
+	if s.project != r.Project || s.service != r.Service || s.target != r.Replicas || !slices.Equal(s.members, r.Affected) ||
+		!validMembers(r.Removed) || !validMembers(r.Added) || len(s.members)-len(r.Removed)+len(r.Added) != int(s.target) {
+		return unknown
+	}
+	for _, n := range r.Removed {
+		if !slices.Contains(s.members, n) {
+			return unknown
+		}
+	}
+	for _, n := range r.Added {
+		if slices.Contains(s.members, n) {
+			return unknown
+		}
+	}
+	retired = r.Removed
+	return &DockerReply{Code: "done", Project: r.Project, Service: r.Service, Replicas: int(r.Replicas), Affected: r.Affected, Added: r.Added, Removed: r.Removed}
 }

@@ -2,11 +2,11 @@ package model
 
 import (
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	pb "github.com/nezhahq/nezha/proto"
+	"google.golang.org/protobuf/proto"
 )
 
 // The client cache key must not repeat across streams or process restarts.
@@ -17,36 +17,20 @@ func nextDockerVersion() string {
 	return dockerEpoch + "-" + strconv.FormatUint(dockerVersion.Add(1), 36)
 }
 
-type dockerEdit struct {
-	Started *int64 `json:"t,omitempty"`
-	Name    string `json:"n"`
-	State   string `json:"s"`
-	Health  string `json:"h"`
-}
-type dockerPatch struct {
-	Epoch   uint64                `json:"e"`
-	Sampled int64                 `json:"l"`
-	Edit    map[string]dockerEdit `json:"j"`
-	Full    []shortDockerRow      `json:"f"`
-	Upsert  []shortDockerRow      `json:"u"`
-	Remove  []string              `json:"d"`
-}
-
 // Build a new candidate first. Deletions must name a current ID, and an ID
 // cannot be mutated twice. Validate the entire list before publishing it.
-func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
-	if p.Full != nil {
-		if p.Upsert != nil || p.Remove != nil || p.Edit != nil {
-			return nil
-		}
-		rows, ok := expandDockerRows(p.Full)
-		if !ok {
-			return nil
-		}
-		return validateRows(rows)
+func applyDocker(p *pb.DockerReport, old []DockerContainer) []DockerContainer {
+	upserts, ok := expandDockerRows(p.Rows)
+	if !ok {
+		return nil
 	}
-	upserts, ok := expandDockerRows(p.Upsert)
-	if !ok || old == nil || len(p.Edit) > 512 || len(p.Remove) > 512 {
+	if p.Full {
+		if len(p.Removed)+len(p.Edits) > 0 {
+			return nil
+		}
+		return validateRows(upserts)
+	}
+	if old == nil || len(p.Edits) > 512 || len(p.Removed) > 512 {
 		return nil
 	}
 	rows := make(map[string]DockerContainer, len(old))
@@ -54,14 +38,15 @@ func (p dockerPatch) apply(old []DockerContainer) []DockerContainer {
 	for _, r := range old {
 		rows[r.ID] = r
 	}
-	for _, id := range p.Remove {
+	for _, id := range p.Removed {
 		if _, ok := rows[id]; !ok {
 			return nil
 		}
 		delete(rows, id)
 		seen[id] = true
 	}
-	for id, e := range p.Edit {
+	for _, e := range p.Edits {
+		id := e.Id
 		r, ok := rows[id]
 		if !ok || seen[id] {
 			return nil
@@ -104,7 +89,7 @@ func (s *Server) ReceiveDocker(stream pb.NezhaService_RequestTaskServer, r *pb.T
 	}
 	next := *prev
 	if r.Type == TaskTypeKeepalive {
-		if !next.heartbeat(r.Data, now) {
+		if !next.heartbeat(r.Payload, now) {
 			return false
 		}
 	} else {
@@ -123,29 +108,50 @@ func (s *Server) ReceiveDocker(stream pb.NezhaService_RequestTaskServer, r *pb.T
 	return ask
 }
 
+// A new checkpoint may arrive before the next alert evaluation.
+func (s *dockerSnapshot) loseEvents() {
+	if s.EventEpoch != 0 {
+		s.EventLoss++
+		s.EventEpoch = 0
+	}
+}
+
 func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	s.Status = "error"
 	s.EngineDown = false
 	s.scanLate = false
-	if !r.Successful && r.Id == s.seq+1 && !s.desynced {
-		s.seq = r.Id
-		s.EngineDown = r.Data == "engine"
-		return
-	}
 	consecutive := r.Id == s.seq+1 && !s.desynced
 	s.desynced = true
-	var p dockerPatch
-	if !r.Successful || len(r.Data) > 512<<10 || len(r.Data) < 2 || r.Data[0] != '{' || !strictDockerJSON([]byte(r.Data), &p) {
+	defer func() {
+		if s.desynced {
+			s.loseEvents()
+		}
+	}()
+	var p pb.DockerReport
+	if len(r.Payload) > 512<<10 || r.Data != "" || proto.Unmarshal(r.Payload, &p) != nil {
 		return
 	}
-	if p.Full == nil && (!consecutive || (p.Edit == nil && p.Upsert == nil && p.Remove == nil && r.Data != "{}")) {
+	if !r.Successful && consecutive {
+		s.seq = r.Id
+		s.desynced = false
+		s.EngineDown = p.Failure == "engine"
+		if p.Failure == "limit" {
+			s.Status = "limit"
+		}
+		s.loseEvents()
 		return
 	}
-	rows := p.apply(s.Containers)
+	if !r.Successful || p.Failure != "" || len(r.Payload) == 0 || !p.Full && !consecutive {
+		return
+	}
+	rows := applyDocker(&p, s.Containers)
 	if rows == nil {
 		return
 	}
-	if p.Full != nil {
+	if p.Full {
+		if !consecutive {
+			s.loseEvents()
+		}
 		s.EventEpoch = p.Epoch
 	}
 	// Bound agent clock error.
@@ -154,10 +160,7 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 		// An empty restart list is not evidence of zero events. Only a new
 		// full checkpoint can attest the entire observation window again.
 		// Even a full resync between sentinel ticks must break continuity.
-		if s.EventEpoch != 0 {
-			s.EventLoss++
-		}
-		s.EventEpoch = 0
+		s.loseEvents()
 	}
 	for i, r := range rows {
 		if !trusted {
@@ -174,29 +177,19 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	s.accept(rows, now)
 }
 
-func (s *dockerSnapshot) heartbeat(text string, now time.Time) bool {
-	if len(text) > 48 {
+func (s *dockerSnapshot) heartbeat(payload []byte, now time.Time) bool {
+	var beat pb.DockerHeartbeat
+	if len(payload) > 48 || proto.Unmarshal(payload, &beat) != nil || beat.Sequence < s.seq || beat.Sequence == 0 {
 		return false
 	}
-	a, rest, ok := strings.Cut(text, ":")
-	if !ok {
-		return false
-	}
-	b, mode, ok := strings.Cut(rest, ":")
-	if !ok || (mode != "e" && mode != "p") {
-		return false
-	}
-	seq, e1 := strconv.ParseUint(a, 10, 64)
-	age, e2 := strconv.ParseUint(b, 10, 32)
-	if e1 != nil || e2 != nil || seq < s.seq || seq == 0 {
-		return false
-	}
-	s.Polling = mode == "p"
+	seq, age := beat.Sequence, beat.Age
+	s.Polling = beat.Polling
 	s.scanLate = age > 360
 	if seq > s.seq || s.desynced {
 		s.Status = "error"
 		s.EngineDown = false
 		s.desynced = true
+		s.loseEvents()
 	} else if !s.scanLate && s.Status == "ready" {
 		checked := now.Unix() - int64(age)
 		if checked > s.UpdatedAt+1 {

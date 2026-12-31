@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"google.golang.org/protobuf/proto"
 	"net"
 	"testing"
 	"time"
@@ -56,11 +57,12 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 		manage   bool
 	}{
 		{"missing-version", "127.0.0.1", nil, false, false},
-		{"active", "127.0.0.1", []string{dockerCapability, "1", "nezha-docker-control", "1"}, true, true},
-		{"plaintext", "192.0.2.1", []string{dockerCapability, "1", "nezha-docker-control", "1"}, true, false},
-		{"reconnected", "::1", []string{dockerCapability, "1"}, true, false},
-		{"duplicate-control", "::1", []string{dockerCapability, "1", "nezha-docker-control", "1", "nezha-docker-control", "1"}, true, false},
-		{"duplicate-version", "::1", []string{dockerCapability, "1", dockerCapability, "1"}, false, false},
+		{"active", "127.0.0.1", []string{dockerCapability, "2", "nezha-docker-control", "1"}, true, true},
+		{"plaintext", "192.0.2.1", []string{dockerCapability, "2", "nezha-docker-control", "1"}, true, false},
+		{"reconnected", "::1", []string{dockerCapability, "2"}, true, false},
+		{"duplicate-control", "::1", []string{dockerCapability, "2", "nezha-docker-control", "1", "nezha-docker-control", "1"}, true, false},
+		{"duplicate-version", "::1", []string{dockerCapability, "2", dockerCapability, "2"}, false, false},
+		{"old-json", "::1", []string{dockerCapability, "1"}, false, false},
 		{"unsupported-version", "::1", []string{dockerCapability, "9"}, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -71,7 +73,8 @@ func TestDockerIndependentNegotiation(t *testing.T) {
 			stream := &dockerTaskStream{ctx: ctx}
 			node.SetTaskStream(stream)
 			require.Equal(t, tt.protocol, bindDocker(node, stream))
-			tt.protocol.observe(node, stream, &pb.TaskResult{Type: dockerReportV2, Id: 1, Successful: true, Data: `{"f":[]}`})
+			payload, _ := proto.Marshal(&pb.DockerReport{Full: true, Sampled: time.Now().Unix()})
+			tt.protocol.observe(node, stream, &pb.TaskResult{Type: dockerReportV2, Id: 1, Successful: true, Payload: payload})
 			view := node.DockerInventory(time.Now())
 			require.Equal(t, tt.manage, view.Manage)
 			require.Equal(t, bool(tt.protocol), view.Status == "ready")

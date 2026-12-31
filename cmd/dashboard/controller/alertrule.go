@@ -202,7 +202,7 @@ func batchDeleteAlertRule(c *gin.Context) (any, error) {
 
 func validateRule(c *gin.Context, r *model.AlertRule) error {
 	docker := r.HasDocker()
-	if !r.HasPermission(c) || docker && (!dockerAlertAdmin(c) || r.DockerTarget() == 0) {
+	if !r.HasPermission(c) || docker && (!dockerAlertAdmin(c) || !r.ValidDockerRule()) {
 		return singleton.Localizer.ErrorT("permission denied")
 	}
 	// 规范化必须先于 trigger task 权限校验（GHSA-8fgr-wx8p-v6q7）。
@@ -210,7 +210,7 @@ func validateRule(c *gin.Context, r *model.AlertRule) error {
 		return err
 	}
 	if docker {
-		if r.DockerTarget() == 0 {
+		if !r.ValidDockerRule() {
 			return singleton.Localizer.ErrorT("permission denied")
 		}
 		return assertOwnsNotificationGroup(c, r.NotificationGroupID)

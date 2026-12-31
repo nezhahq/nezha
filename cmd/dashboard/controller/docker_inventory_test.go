@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nezhahq/nezha/model"
+	"github.com/nezhahq/nezha/service/singleton"
 )
 
 func dockerReadContext(id, suffix string) *gin.Context {
@@ -90,6 +93,7 @@ func TestComposeTransport(t *testing.T) {
 	require.False(t, composeTransport(c, 6))
 	r.Header.Set("X-Forwarded-Proto", "https")
 	require.False(t, composeTransport(c, 5))
+	require.False(t, protectedDockerTransport(c))
 	r.Header.Del("X-Forwarded-Proto")
 	r.Host = "example.net"
 	require.False(t, composeTransport(c, 5))
@@ -119,4 +123,17 @@ func TestDockerVersionHints(t *testing.T) {
 	require.False(t, member.Manage)
 	v.Status = "stale"
 	require.Equal(t, model.DockerInventory{Status: "stale"}, adminPage(v, true, "new", now))
+}
+
+func TestDockerAuditProjection(t *testing.T) {
+	op := singleton.DockerOperation{ID: strings.Repeat("a", 64), Action: "compose", Token: "SENSITIVE", YAML: "SENSITIVE", Confirm: "SENSITIVE", Name: "SENSITIVE"}
+	entry := dockerAudit(7, 3, op, &singleton.DockerReply{Code: "uncertain", YAML: "SENSITIVE"})
+	require.EqualValues(t, 7, entry.UserID)
+	require.EqualValues(t, 3, entry.ServerID)
+	require.Equal(t, op.ID, entry.Target)
+	require.Equal(t, "docker.compose", entry.Tool)
+	require.Equal(t, "uncertain", entry.Outcome)
+	b, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.NotContains(t, string(b), "SENSITIVE")
 }

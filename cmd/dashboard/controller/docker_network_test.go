@@ -10,7 +10,7 @@ import (
 )
 
 func TestDockerNetworkProjection(t *testing.T) {
-	row := model.DockerContainer{ID: "a", Name: "app", Mode: "container:secret", Ports: `[{"a":"192.0.2.3","u":18080,"d":80,"y":"tcp"}]`}
+	row := model.DockerContainer{ID: "a", Name: "app", Mode: "container:secret", Ports: `[{"IP":"192.0.2.3","PublicPort":18080,"PrivatePort":80,"Type":"tcp"}]`}
 	raw := model.DockerInventory{Status: "ready", Version: "v1", Session: "s", Containers: []model.DockerContainer{row}}
 	now := time.Now()
 	read := func(admin bool, base string) model.DockerInventory {
