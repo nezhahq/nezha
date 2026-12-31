@@ -182,7 +182,7 @@ func batchDeleteServer(c *gin.Context) (any, error) {
 		deleted            []uint64
 		serviceSkipServers map[uint64]map[uint64]bool
 		cronServers        map[uint64][]uint64
-		alertRules         map[uint64][]*model.Rule
+		alertRules         map[uint64]singleton.AlertRuleRevision
 	)
 	serviceWriteMu.Lock()
 	cronWriteMu.Lock()
@@ -333,18 +333,18 @@ func removeDeletedCronServers(tx *gorm.DB, deleted []uint64) (map[uint64][]uint6
 	return changed, nil
 }
 
-func removeDeletedAlertRuleServers(tx *gorm.DB, deleted []uint64) (map[uint64][]*model.Rule, error) {
+func removeDeletedAlertRuleServers(tx *gorm.DB, deleted []uint64) (map[uint64]singleton.AlertRuleRevision, error) {
 	if !tx.Migrator().HasTable(&model.AlertRule{}) {
 		return nil, nil
 	}
 	var alertRules []model.AlertRule
 	if err := tx.Session(&gorm.Session{SkipHooks: true}).
-		Select("id", "rules_raw").
+		Select("id", "rules_raw", "updated_at").
 		Where("rules_raw IS NOT NULL AND rules_raw <> '' AND rules_raw <> '[]' AND rules_raw <> 'null'").
 		Find(&alertRules).Error; err != nil {
 		return nil, err
 	}
-	changed := make(map[uint64][]*model.Rule)
+	changed := make(map[uint64]singleton.AlertRuleRevision)
 	for _, ar := range alertRules {
 		var rules []*model.Rule
 		if err := json.Unmarshal([]byte(ar.RulesRaw), &rules); err != nil {
@@ -378,11 +378,17 @@ func removeDeletedAlertRuleServers(tx *gorm.DB, deleted []uint64) (map[uint64][]
 		if err != nil {
 			return nil, err
 		}
+		// Cleanup changes the rule just like an edit. Publish its exact
+		// revision with the in-memory copy under the existing write lock.
+		revision := tx.NowFunc()
+		if !revision.After(ar.UpdatedAt) {
+			revision = ar.UpdatedAt.Add(time.Nanosecond)
+		}
 		if err := tx.Model(&model.AlertRule{Common: model.Common{ID: ar.ID}}).
-			UpdateColumn("rules_raw", string(data)).Error; err != nil {
+			UpdateColumns(map[string]any{"rules_raw": string(data), "updated_at": revision}).Error; err != nil {
 			return nil, err
 		}
-		changed[ar.ID] = rules
+		changed[ar.ID] = singleton.AlertRuleRevision{Rules: rules, UpdatedAt: revision}
 	}
 	return changed, nil
 }

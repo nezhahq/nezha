@@ -96,6 +96,7 @@ type Server struct {
 // *Server, and SendTask locks via the holder, guaranteeing serialized SendMsg
 // even when old/new *Server objects briefly co-exist during edit/transfer.
 type taskStreamHolder struct {
+	docker       atomic.Pointer[dockerSnapshot]
 	s            pb.NezhaService_RequestTaskServer
 	sendPermit   chan struct{}
 	failed       chan struct{}

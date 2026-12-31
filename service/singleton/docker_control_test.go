@@ -1,0 +1,180 @@
+package singleton
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nezhahq/nezha/model"
+	pb "github.com/nezhahq/nezha/proto"
+	"github.com/stretchr/testify/require"
+)
+
+func TestDockerControlInFlight(t *testing.T) {
+	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason", "source", "source-demoted", "source-path", "source-index", "edit", "unexpected-source"}
+	reasons := []string{"compose_labels", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe"}
+	files := []string{"compose.yml", "site override.yaml"}
+	for _, scenario := range append(scenarios, reasons...) {
+		t.Run(scenario, func(t *testing.T) {
+			transfer, cleanup := setupTransferFixture(t)
+			t.Cleanup(cleanup)
+			replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleAdmin}})
+			stream := newCapturedTaskStream()
+			s := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
+			model.InitServer(s)
+			s.SetTaskStream(stream)
+			s.EnableDockerStream(stream, true)
+			replaceServerSharedForSecurityTest(t, s)
+			op := DockerOperation{ID: strings.Repeat("a", 64), Name: "app", Action: "restart"}
+			preview := strings.HasPrefix(scenario, "compose_") || scenario == "private-reason"
+			now := time.Now()
+			data := `{"f":[{"i":"` + op.ID + `","n":"app","g":"repo","s":"running","o":true}]}`
+			s.ReceiveDocker(stream, &pb.TaskResult{Successful: true, Id: 1, Type: 0x444f4302, Data: data}, now)
+			loading := strings.HasPrefix(scenario, "source")
+			if scenario == "source" {
+				// Administrators retain native control during a transfer. Ownership
+				// and epoch changes still invalidate an operation in flight.
+				transfer.mu.Lock()
+				transfer.initiating = map[uint64]bool{7: true}
+				transfer.mu.Unlock()
+			}
+			revision := strings.Repeat("a", 64)
+			if preview || loading || scenario == "edit" {
+				op.Action, op.File = "compose", 1
+				if scenario == "edit" {
+					op.Revision, op.YAML = revision, strings.Repeat("x", 65536)
+				}
+			} else {
+				require.False(t, op.valid(), "a stale preview must not execute")
+				op.Confirm = op.Name
+				defer clearPause(7, "app")
+			}
+			type outcome struct {
+				reply *DockerReply
+				err   error
+			}
+			done := make(chan outcome, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			go func() {
+				r, err := ControlDocker(ctx, 7, 5, "login", op)
+				done <- outcome{r, err}
+			}()
+			var req DockerRequest
+			select {
+			case task := <-stream.tasks:
+				require.NoError(t, json.Unmarshal([]byte(task.Data), &req))
+				require.Equal(t, op.File, req.File)
+				require.Empty(t, req.Confirm)
+				require.Empty(t, req.Token)
+			case <-ctx.Done():
+				t.Fatal("task not dispatched")
+			}
+			switch scenario {
+			case "metadata":
+				next := &model.Server{Common: s.Common, Name: "renamed"}
+				require.True(t, ServerShared.ReplaceMetadata(next))
+				s = next
+			case "owner":
+				s.SetUserID(9)
+			case "epoch":
+				transfer.mu.Lock()
+				transfer.controlEpoch = map[uint64]uint64{7: 1}
+				transfer.mu.Unlock()
+			case "demoted", "source-demoted":
+				UserLock.Lock()
+				UserInfoMap[5] = model.UserInfo{Role: model.RoleMember}
+				UserLock.Unlock()
+			case "stream":
+				s.SetTaskStream(newCapturedTaskStream())
+			case "timeout":
+				cancel()
+			}
+			if scenario != "timeout" {
+				DockerResult(s, `{"request":"stale","code":"refused"}`)
+				reply := DockerReply{Request: req.Request, Code: "done", Reason: "compose_path", Replicas: 3, Files: files}
+				if scenario == "source-path" {
+					reply.Files = []string{files[0], "/private/site.yaml"}
+				} else if scenario == "source-index" {
+					reply.Files = files[:1]
+				}
+				reply.YAML, reply.Revision = strings.Repeat("x", 65536), revision
+				if loading || scenario == "unexpected-source" {
+					reply.Code, reply.Compose = "source", true
+				} else if scenario == "edit" {
+					reply.Code, reply.Compose, reply.Token = "preview", true, strings.Repeat("a", 32)
+				} else if preview || scenario == "confirmed-refusal" {
+					reply.Code, reply.Token = "refused", strings.Repeat("a", 32)
+					if preview {
+						reply.Reason = scenario
+					}
+					if scenario == "private-reason" {
+						reply.Reason = "compose_path: /private/file.yml"
+					}
+				}
+				raw, err := json.Marshal(reply)
+				require.NoError(t, err)
+				DockerResult(s, string(raw))
+				if scenario == "stream" {
+					cancel()
+				}
+			}
+			result := <-done
+			if preview || scenario == "confirmed-refusal" {
+				want := &DockerReply{Code: "refused"}
+				if strings.HasPrefix(scenario, "compose_") {
+					want.Reason = scenario
+				}
+				require.NoError(t, result.err)
+				require.Equal(t, want, result.reply)
+				operations.Lock()
+				_, planned := operations.plans[s.ID]
+				operations.Unlock()
+				require.False(t, planned)
+				return
+			}
+			switch scenario {
+			case "source":
+				require.NoError(t, result.err)
+				require.Equal(t, 65536, len(result.reply.YAML))
+				require.Equal(t, revision, result.reply.Revision)
+				require.Equal(t, files, result.reply.Files)
+				require.Equal(t, 3, result.reply.Replicas)
+				require.Empty(t, result.reply.Reason)
+			case "source-demoted", "source-path", "source-index", "unexpected-source":
+				require.Error(t, result.err)
+				require.Nil(t, result.reply)
+			case "edit":
+				require.NoError(t, result.err)
+				require.Empty(t, result.reply.YAML)
+				require.Empty(t, result.reply.Revision)
+				require.Empty(t, result.reply.Files)
+				require.Equal(t, 3, result.reply.Replicas)
+				op.Token = result.reply.Token
+				require.NotEmpty(t, op.Token)
+				_, err := ControlDocker(ctx, 7, 5, "other", op)
+				require.Error(t, err)
+				op.File = 0
+				_, err = ControlDocker(ctx, 7, 5, "login", op)
+				require.Error(t, err)
+				op.File = 1
+				op.YAML = "changed"
+				_, err = ControlDocker(ctx, 7, 5, "login", op)
+				require.Error(t, err)
+				operations.Lock()
+				delete(operations.plans, 7)
+				operations.Unlock()
+			case "metadata":
+				require.NoError(t, result.err)
+				require.Equal(t, &DockerReply{Code: "done"}, result.reply)
+			case "timeout":
+				require.NoError(t, result.err)
+				require.Equal(t, &DockerReply{Code: "uncertain"}, result.reply)
+			default:
+				require.True(t, result.reply == nil || result.reply.Code != "done")
+			}
+		})
+	}
+}

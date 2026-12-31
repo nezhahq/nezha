@@ -200,12 +200,7 @@ func (c *NotificationClass) sendNotificationAsync(groupID uint64, desc, muteLabe
 				c.asyncRetryAfter = make(map[string]time.Time)
 				c.asyncRetryDelay = make(map[string]time.Duration)
 			}
-			delay := c.asyncRetryDelay[key]
-			if delay == 0 {
-				delay = 30 * time.Second
-			} else {
-				delay = min(delay*2, 15*time.Minute)
-			}
+			delay := notificationRetryDelay(c.asyncRetryDelay[key])
 			c.asyncRetryDelay[key] = delay
 			c.asyncRetryAfter[key] = time.Now().Add(delay)
 			c.pruneAsyncBackoffLocked()
@@ -213,6 +208,13 @@ func (c *NotificationClass) sendNotificationAsync(groupID uint64, desc, muteLabe
 		delete(c.asyncInFlight, key)
 		c.deliveryMu.Unlock()
 	}()
+}
+
+func notificationRetryDelay(previous time.Duration) time.Duration {
+	if previous == 0 {
+		return 30 * time.Second
+	}
+	return min(previous*2, 15*time.Minute)
 }
 
 const maxAsyncBackoffKeys = 4096
@@ -505,12 +507,17 @@ func (c *NotificationClass) deliverNotification(ctx context.Context, notificatio
 	// own delivery, so the copy cannot outlive a deletion or an edit.
 	c.listMu.RLock()
 	ids := make([]uint64, 0, len(c.groupToIDList[notificationGroupID]))
+	delivery := dockerDeliveryFrom(ctx)
+	delivery.prune(c.groupToIDList[notificationGroupID])
 	for id := range c.groupToIDList[notificationGroupID] {
 		ids = append(ids, id)
 	}
 	c.listMu.RUnlock()
 
 	if len(ids) == 0 {
+		if delivery.guard != nil && !delivery.alert {
+			return true
+		}
 		log.Printf("NEZHA>> Notification group %d has no recipients", notificationGroupID)
 		return false
 	}
@@ -534,7 +541,8 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 	}
 	unlock := c.lockDeliveryKey(cacheKey)
 	defer unlock()
-	if ctx.Err() != nil {
+	delivery := dockerDeliveryFrom(ctx)
+	if ctx.Err() != nil || !delivery.allowed() {
 		return false // canceled while waiting for the key, or before this recipient
 	}
 	// The deliveries to earlier recipients and the wait for the delivery key can
@@ -549,6 +557,9 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 	}
 	if n == nil {
 		return false
+	}
+	if !delivery.wanted(n) {
+		return true
 	}
 	var generation uint64
 	if cacheKey != "" {
@@ -579,6 +590,7 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 		return false
 	}
 	log.Printf("NEZHA>> Sending notification to %s succeeded", n.Name)
+	delivery.delivered(n)
 	if cacheKey != "" {
 		if history.Duration == 0 {
 			history.Duration = firstNotificationDelay
