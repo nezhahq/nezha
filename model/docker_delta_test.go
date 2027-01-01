@@ -7,6 +7,7 @@ import (
 	"time"
 
 	pb "github.com/nezhahq/nezha/proto"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,6 +170,58 @@ func TestDockerInterruptionsBeforeAlertTick(t *testing.T) {
 	v := snap.DockerInventory
 	send(6, row)
 	send(7)
-	require.EqualValues(t, 5, v.LastSeenSeq("api"))
-	require.EqualValues(t, 7, snap.LastSeenSeq("api"))
+	require.EqualValues(t, 5, v.LastSeenSeq("api", ""))
+	require.EqualValues(t, 7, snap.LastSeenSeq("api", ""))
+}
+
+func TestDockerRateLimitAndClockRefresh(t *testing.T) {
+	now := time.Unix(1000, 0)
+	s := &Server{}
+	InitServer(s)
+	stream := &raceProbeStream{}
+	s.SetTaskStream(stream)
+	s.EnableDockerStream(stream, false)
+	row := &pb.DockerRow{Id: strings.Repeat("a", 64), Name: "app", Image: "test", State: "running", Health: "unhealthy"}
+	send := func(seq uint64, offset int64) bool {
+		data := dockerPayload(t, &pb.DockerReport{Full: true, Sampled: now.Unix() + offset, Rows: []*pb.DockerRow{row}})
+		return s.ReceiveDocker(stream, &pb.TaskResult{Id: seq, Successful: true, Payload: data}, now)
+	}
+	beat := func(seq uint64) bool {
+		return s.ReceiveDocker(stream, &pb.TaskResult{Type: TaskTypeKeepalive, Payload: dockerPayload(t, &pb.DockerHeartbeat{Sequence: seq})}, now)
+	}
+	send(1, -1)
+	now = now.Add(50 * time.Millisecond)
+	row.Health = "healthy"
+	require.False(t, send(1, 0))
+	require.Equal(t, "ready", s.DockerInventory(now).Status)
+	assert.True(t, send(2, 0))
+	assert.NotEqual(t, "ready", s.DockerInventory(now.Add(3*time.Second)).Status)
+	require.False(t, send(3, 0))
+	now = now.Add(time.Second)
+	send(4, 0)
+	require.Equal(t, "healthy", s.DockerInventory(now).Containers[0].Health)
+
+	row.Crash = true
+	sendSkew := func(seq uint64) {
+		now = now.Add(time.Second)
+		send(seq, -15)
+		require.False(t, s.DockerInventory(now).Containers[0].Crash)
+	}
+	sendSkew(5)
+	now = now.Add(20 * time.Second)
+	assert.True(t, beat(5))
+	require.False(t, beat(5))
+	sendSkew(6)
+	now = now.Add(6 * time.Second)
+	require.False(t, beat(6))
+	now = now.Add(5 * time.Minute)
+	assert.True(t, beat(6))
+	now = now.Add(time.Second)
+	row.Started = now.Unix() + 3
+	send(7, 3)
+	now = now.Add(6 * time.Minute)
+	require.False(t, beat(7))
+	got := s.DockerInventory(now).Containers[0]
+	require.True(t, got.Crash)
+	require.Equal(t, row.Started, got.Started)
 }

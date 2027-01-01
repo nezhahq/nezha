@@ -561,6 +561,9 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 	if !delivery.wanted(n) {
 		return true
 	}
+	if delivery.recovery != nil && delivery.receipts[id].Container != delivery.container {
+		desc = delivery.recovery(delivery.receipts[id].Container)
+	}
 	var generation uint64
 	if cacheKey != "" {
 		c.deliveryMu.Lock()

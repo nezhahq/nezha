@@ -2,6 +2,7 @@ package singleton
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"slices"
 
@@ -15,14 +16,41 @@ import (
 func (m *dockerMonitor) restore(rules map[uint64]*model.AlertRule) error {
 	var saved []model.DockerAlertState
 	if m.db != nil {
+		if len(m.removed) > 0 {
+			if err := m.db.Transaction(m.deleteRemoved); err != nil {
+				return err
+			}
+			m.removed = nil
+		}
 		if err := m.db.Limit(dockerWatchLimit).Find(&saved).Error; err != nil {
 			return err
+		}
+	}
+	// The rule snapshot can predate both cleanup and publication of a
+	// narrower rule. Never admit or discard rows against that stale snapshot.
+	if m == &dockerAlerts {
+		AlertsLock.RLock()
+		defer AlertsLock.RUnlock()
+		n := 0
+		for _, a := range Alerts {
+			if a != nil && a.Enabled() && a.ValidDockerRule() {
+				if rules[a.ID] != a {
+					return errors.New("Docker alert rules changed during restore")
+				}
+				n++
+			}
+		}
+		if n != len(rules) {
+			return errors.New("Docker alert rules changed during restore")
 		}
 	}
 	watches := make(map[dockerWatchKey]*dockerWatch, len(saved))
 	var obsolete []model.DockerAlertState
 	for _, row := range saved {
 		a := rules[row.RuleID]
+		if a != nil && row.Revision > a.UpdatedAt.UnixNano() {
+			return errors.New("Docker alert rule publication pending")
+		}
 		if a == nil || row.Revision != a.UpdatedAt.UnixNano() {
 			obsolete = append(obsolete, row)
 			continue
@@ -52,8 +80,13 @@ func retireDockerTargets(serverID uint64, names []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.watches == nil && DB != nil {
-		if err := DB.Where("server_id = ? AND name IN ?", serverID, names).Delete(&model.DockerAlertState{}).Error; err != nil {
+		for _, name := range names {
+			m.removed = append(m.removed, model.DockerAlertState{ServerID: serverID, Name: name})
+		}
+		if err := DB.Transaction(m.deleteRemoved); err != nil {
 			log.Printf("NEZHA>> Cannot retire Docker alert targets: %v", err)
+		} else {
+			m.removed = nil
 		}
 		return
 	}
@@ -65,13 +98,28 @@ func retireDockerTargets(serverID uint64, names []string) {
 	m.flush()
 }
 
+func (m *dockerMonitor) deleteRemoved(tx *gorm.DB) error {
+	for _, r := range m.removed {
+		q := tx.Where("server_id = ? AND name = ?", r.ServerID, r.Name)
+		// An explicit retirement before restore applies to all rules. A scan
+		// can only remove the precise revision it observed.
+		if r.RuleID != 0 {
+			q = q.Where("rule_id = ? AND revision = ?", r.RuleID, r.Revision)
+		}
+		if err := q.Delete(&model.DockerAlertState{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *dockerMonitor) drop(k dockerWatchKey) {
 	w := m.watches[k]
 	if w.cancel != nil {
 		w.cancel()
 	}
 	if w.stored {
-		m.removed = append(m.removed, model.DockerAlertState{RuleID: k.rule, ServerID: k.server, Name: k.name})
+		m.removed = append(m.removed, model.DockerAlertState{RuleID: k.rule, ServerID: k.server, Name: k.name, Revision: w.rule.UpdatedAt.UnixNano()})
 	}
 	delete(m.watches, k)
 }
@@ -92,9 +140,8 @@ func (m *dockerMonitor) flush() {
 		if !w.dirty {
 			continue
 		}
-		row := model.DockerAlertState{RuleID: k.rule, ServerID: k.server, Name: k.name}
+		row := model.DockerAlertState{RuleID: k.rule, ServerID: k.server, Name: k.name, Revision: w.rule.UpdatedAt.UnixNano()}
 		if w.durable() {
-			row.Revision = w.rule.UpdatedAt.UnixNano()
 			row.Owner = w.owner
 			row.ContainerID, row.NotifiedID = w.id, w.notifiedID
 			row.Active, row.Partial, row.Sending = w.active, w.partial, w.sending
@@ -115,13 +162,13 @@ func (m *dockerMonitor) flush() {
 	}
 	if len(changed)+len(m.removed) > 0 {
 		err := m.db.Transaction(func(tx *gorm.DB) error {
-			for _, r := range m.removed {
-				if err := tx.Where("rule_id = ? AND server_id = ? AND name = ?", r.RuleID, r.ServerID, r.Name).Delete(&model.DockerAlertState{}).Error; err != nil {
-					return err
-				}
+			if err := m.deleteRemoved(tx); err != nil {
+				return err
 			}
 			if len(changed) > 0 {
-				return tx.Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(changed, 80).Error
+				upsert := clause.OnConflict{UpdateAll: true}
+				upsert.Where.Exprs = []clause.Expression{gorm.Expr("revision <= excluded.revision")}
+				return tx.Clauses(upsert).CreateInBatches(changed, 80).Error
 			}
 			return nil
 		})

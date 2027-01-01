@@ -83,6 +83,13 @@ func readDockerInventory(c *gin.Context, tab bool) (*model.DockerInventory, erro
 			}
 			return publicSnapshot(node.DockerInventory(time.Now()), c.Query("probe") == "1"), nil
 		}
+		// Registration publishes the recipient before the Agent rotates credentials.
+		if transfers := singleton.ServerTransferShared; transfers != nil {
+			owner, pending := transfers.LookupOwnerAndPending(node)
+			if pending != nil && owner == uid && pending.ToUserID == uid {
+				return &model.DockerInventory{Status: "pending"}, nil
+			}
+		}
 	}
 	if uid == 0 {
 		return nil, singleton.Localizer.ErrorT("permission denied")

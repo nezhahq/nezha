@@ -615,17 +615,17 @@ func TestDockerMonitorRestartAndServerScope(t *testing.T) {
 	require.Equal(t, now.Add(33*time.Second), w.since)
 	view := one.DockerInventory(now)
 	for sec := 36; sec <= 93; sec += 3 {
-		known, bad := w.observe(rule.Rules[0], view, model.DockerContainer{AlertRevision: view.LastSeenSeq(key.name)}, now.Add(time.Duration(sec)*time.Second))
+		known, bad := w.observe(rule.Rules[0], view, model.DockerContainer{AlertRevision: view.LastSeenSeq(key.name, "")}, now.Add(time.Duration(sec)*time.Second))
 		require.Equal(t, sec == 93, known && bad)
 	}
 	w.active, w.dirty = true, true
-	w.receipts = map[uint64]time.Time{11: now}
+	w.receipts = map[uint64]dockerReceipt{11: {Revision: now}}
 	m.flush()
 	m = &dockerMonitor{db: db}
 	tick(123)
 	w = m.watches[key]
 	require.True(t, w.active)
-	require.True(t, w.receipts[11].Equal(now))
+	require.True(t, w.receipts[11].Revision.Equal(now))
 	for sec := 126; sec <= 189; sec += 3 {
 		tick(sec)
 	}
@@ -745,4 +745,209 @@ func TestDockerInFlightReceiptRestart(t *testing.T) {
 			require.ElementsMatch(t, delivered, recovered)
 		})
 	}
+}
+
+func TestDockerAbsentContinuityAndRestartClock(t *testing.T) {
+	start := time.Unix(1000, 0)
+	for _, scenario := range []string{"continuous", "limit", "matching-image", "other-image", "ahead", "behind"} {
+		t.Run(scenario, func(t *testing.T) {
+			server := &model.Server{}
+			model.InitServer(server)
+			stream := newCapturedTaskStream()
+			server.SetTaskStream(stream)
+			server.EnableDockerStream(stream, false)
+			seq := uint64(0)
+			row := &pb.DockerRow{Id: strings.Repeat("a", 64), Name: "web", Image: "api:1", State: "running"}
+			send := func(sec int, offset int64, image string) model.DockerInventory {
+				seq++
+				at := start.Add(time.Duration(sec) * time.Second)
+				frame := &pb.DockerReport{Full: true, Sampled: at.Unix() + offset}
+				if image == "limit" {
+					frame = &pb.DockerReport{Failure: image}
+				} else if image != "" {
+					row.Image = image
+					frame.Rows = []*pb.DockerRow{row}
+					if offset != 0 {
+						frame.Epoch = 1
+						row.Restarts = fmt.Sprintf("%d %d", frame.Sampled-1, frame.Sampled)
+					}
+				}
+				raw, err := proto.Marshal(frame)
+				require.NoError(t, err)
+				server.ReceiveDocker(stream, &pb.TaskResult{Id: seq, Successful: frame.Failure == "", Payload: raw}, at)
+				return server.DockerInventory(at)
+			}
+			rule := &model.Rule{Duration: 60, Docker: &model.DockerCondition{Kind: "missing", Image: "api:1"}}
+			w := dockerWatch{rule: &model.AlertRule{Rules: []*model.Rule{rule}}}
+			if scenario == "ahead" || scenario == "behind" {
+				offset := int64(8)
+				if scenario == "behind" {
+					offset = -8
+				}
+				v := send(0, offset, "api:1")
+				rule.Duration, rule.Docker.Kind, rule.Docker.Count = 3, "restart", 2
+				for _, sec := range []int{0, 3} {
+					known, bad := w.observe(rule, v, v.Containers[0], start.Add(time.Duration(sec)*time.Second))
+					require.True(t, known)
+					require.Equal(t, sec == 0, bad)
+				}
+				return
+			}
+			v := send(-1, 0, "api:1")
+			w.observe(rule, v, v.Containers[0], start.Add(-time.Second))
+			s := dockerSample{server: server}
+			m := dockerMonitor{}
+			for sec := 0; sec <= 60; sec += 3 {
+				if sec == 60 {
+					switch scenario {
+					case "limit":
+						send(58, 0, "limit")
+						send(59, 0, "")
+					case "matching-image":
+						send(58, 0, "api:1")
+						send(59, 0, "api:2")
+					case "other-image":
+						send(58, 0, "api:3")
+						send(59, 0, "api:2")
+					}
+				}
+				img := "api:2"
+				if scenario == "limit" {
+					img = ""
+				}
+				s.view = send(sec, 0, img)
+				require.Zero(t, s.view.EventEpoch) // Poll-only inventory.
+				m.visit(&s, dockerWatchKey{name: "web"}, &w, model.DockerContainer{}, start.Add(time.Duration(sec)*time.Second))
+			}
+			if scenario == "matching-image" || scenario == "limit" {
+				require.Equal(t, start.Add(time.Minute), w.since)
+			} else {
+				require.Equal(t, start, w.since)
+			}
+			r := model.DockerContainer{AlertRevision: s.view.LastSeenSeq("web", "api:1")}
+			known, bad := w.observe(rule, s.view, r, start.Add(time.Minute))
+			require.Equal(t, scenario == "continuous" || scenario == "other-image", known && bad)
+
+		})
+	}
+}
+
+func TestDockerRestorePublicationAndRetirement(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sql, err := db.DB()
+	require.NoError(t, err)
+	defer sql.Close()
+	require.NoError(t, db.AutoMigrate(&model.DockerAlertState{}))
+	now := time.Now()
+	a := &model.AlertRule{Common: model.Common{ID: 1, UserID: 5, UpdatedAt: now}, NotificationGroupID: 3, TriggerMode: 1, Rules: []*model.Rule{{Type: "docker", Duration: 60, Docker: &model.DockerCondition{Kind: "missing"}, Cover: model.RuleCoverIgnoreAll, Ignore: map[uint64]bool{7: true, 8: true}}}}
+	next := *a
+	next.UpdatedAt = now.Add(time.Second)
+	b := *a.Rules[0]
+	b.Ignore = map[uint64]bool{8: true}
+	next.Rules = []*model.Rule{&b}
+	row := model.DockerAlertState{RuleID: 1, ServerID: 8, Name: "web", ContainerID: "old", Owner: 5, Active: true, Revision: next.UpdatedAt.UnixNano(), Receipts: `{"1":{"Revision":"2026-01-01T00:00:00Z","Container":"old"}}`}
+	key := dockerWatchKey{1, 8, "web"}
+	server, report := dockerTestServer(t, 8, 5, now)
+	report(false)
+	replaceServerSharedForSecurityTest(t, server)
+	replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleMember}})
+	t.Run("newer-revision", func(t *testing.T) {
+		require.NoError(t, db.Create(&row).Error)
+		// Neither a delayed delete nor a stale write may touch the newer revision.
+		stale := row
+		stale.Revision = a.UpdatedAt.UnixNano()
+		stale.Receipts = ""
+		old := dockerMonitor{db: db, removed: []model.DockerAlertState{stale}, watches: map[dockerWatchKey]*dockerWatch{key: {rule: a, owner: 5, id: "stale", dirty: true}}}
+		old.flush()
+		m := dockerMonitor{db: db}
+		m.tick([]*model.AlertRule{a}, now)
+		m.tick([]*model.AlertRule{&next}, now.Add(3*time.Second))
+		require.Contains(t, m.watches, key)
+		require.Contains(t, m.watches[key].receipts, uint64(1))
+		require.Equal(t, "old", m.watches[key].id)
+	})
+	t.Run("retry-delete", func(t *testing.T) {
+		orig := DB
+		DB = db
+		oldAlerts := Alerts
+		Alerts = []*model.AlertRule{&next}
+		defer func() { Alerts = oldAlerts }()
+		defer func() {
+			DB = orig
+			dockerAlerts.watches = nil
+			dockerAlerts.db = nil
+			dockerAlerts.removed = nil
+			dockerAlerts.slots = nil
+			dockerAlerts.skipped.Store(nil)
+		}()
+		require.NoError(t, db.Save(&row).Error)
+		require.NoError(t, db.Exec("CREATE TRIGGER block BEFORE DELETE ON docker_alert_states BEGIN SELECT RAISE(ABORT,'DB unavailable'); END").Error)
+		retireDockerTargets(8, []string{"web"})
+		require.NoError(t, db.Exec("DROP TRIGGER block").Error)
+		dockerAlerts.tick([]*model.AlertRule{&next}, now.Add(time.Minute))
+		require.Empty(t, dockerAlerts.watches)
+		var count int64
+		require.NoError(t, db.Model(&model.DockerAlertState{}).Count(&count).Error)
+		require.Zero(t, count)
+	})
+}
+
+func TestDockerIncidentIDsPerRecipient(t *testing.T) {
+	withTestLocalizer(t, "en_US")
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sql, err := db.DB()
+	require.NoError(t, err)
+	defer sql.Close()
+	require.NoError(t, db.AutoMigrate(&model.DockerAlertState{}))
+	prev, oldCache, oldAlerts := NotificationShared, Cache, Alerts
+	defer func() { NotificationShared, Cache, Alerts = prev, oldCache, oldAlerts }()
+	Cache = cache.New(time.Minute, 0)
+	server := &model.Server{Common: model.Common{ID: 7, UserID: 5}}
+	replaceServerSharedForSecurityTest(t, server)
+	replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleAdmin}})
+	yes := true
+	a := &model.AlertRule{Common: model.Common{ID: 1, UserID: 5}, Enable: &yes, NotificationGroupID: 3, TriggerMode: 1, Rules: []*model.Rule{{Type: "docker", Duration: 3, Docker: &model.DockerCondition{Kind: "unhealthy"}}}}
+	Alerts = []*model.AlertRule{a}
+	nc := newNotificationClassWithItems(&model.Notification{Common: model.Common{ID: 1}}, &model.Notification{Common: model.Common{ID: 2}})
+	NotificationShared = nc
+	nc.UpdateGroup(&model.NotificationGroup{Common: model.Common{ID: 3}}, []uint64{1, 2})
+	sent := map[uint64][]string{}
+	offline := true
+	nc.sendForTest = func(n *model.Notification, msg string, _ *model.Server) error {
+		prefix := "+"
+		if strings.HasPrefix(msg, "🟢") {
+			if n.ID == 2 && offline {
+				return errors.New("offline")
+			}
+			prefix = "-"
+		}
+		_, s, ok := strings.Cut(msg, "Container: web (")
+		if assert.True(t, ok) {
+			sent[n.ID] = append(sent[n.ID], prefix+s[:12])
+		}
+		return nil
+	}
+	k := dockerWatchKey{a.ID, server.ID, "web"}
+	w := &dockerWatch{rule: a, owner: 5, id: strings.Repeat("a", 64)}
+	m := &dockerMonitor{db: db, slots: make(chan struct{}, 4), watches: map[dockerWatchKey]*dockerWatch{k: w}}
+	step := func(bad bool) {
+		m.mu.Lock()
+		m.transition(k, w, server, true, bad, time.Now())
+		m.mu.Unlock()
+		require.Eventually(t, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return w.cancel == nil }, time.Second, time.Millisecond)
+	}
+	step(true)
+	w.id = strings.Repeat("b", 64)
+	step(false)
+	step(true)
+	m = &dockerMonitor{db: db, slots: make(chan struct{}, 4)}
+	require.NoError(t, m.restore(map[uint64]*model.AlertRule{1: a}))
+	w = m.watches[k]
+	require.NotNil(t, w)
+	offline = false
+	step(false)
+	require.Equal(t, []string{"+aaaaaaaaaaaa", "-aaaaaaaaaaaa", "+bbbbbbbbbbbb", "-bbbbbbbbbbbb"}, sent[1])
+	require.Equal(t, []string{"+aaaaaaaaaaaa", "-aaaaaaaaaaaa"}, sent[2])
 }

@@ -33,6 +33,30 @@ func TestDockerUserTab(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestDockerTabDuringTransfer(t *testing.T) {
+	_, transferID := setupConfigurationLeaseTransfer(t)
+	singleton.Conf.DockerVisibility = "authorized"
+	read := func(uid uint64) (*model.DockerInventory, error) {
+		c := dockerReadContext("1", "/tab?probe=1")
+		c.Set(model.CtxKeyAuthorizedUser, &model.User{Common: model.Common{ID: uid}, Role: model.RoleMember})
+		c.Request.Header.Set("X-Nezha-User", strconv.FormatUint(uid, 10))
+		return getUserContainers(c)
+	}
+	for _, uid := range []uint64{100, 300} {
+		_, err := read(uid)
+		require.Error(t, err)
+	}
+	v, err := read(200)
+	require.NoError(t, err)
+	require.Equal(t, &model.DockerInventory{Status: "pending"}, v)
+	ok, _, err := singleton.ServerTransferShared.MarkVerified(1, transferID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	v, err = read(200)
+	require.NoError(t, err)
+	require.Equal(t, "offline", v.Status)
+}
+
 func TestDockerUserProjection(t *testing.T) {
 	v := model.DockerInventory{Status: "ready", Version: "v1", UpdatedAt: 10, Containers: []model.DockerContainer{{ID: "one", Created: 1, Started: 2, Image: "example", Name: "test"}}}
 	probe := userSnapshot(v, true, "")

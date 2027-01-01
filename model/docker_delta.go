@@ -93,16 +93,30 @@ func (s *Server) ReceiveDocker(stream pb.NezhaService_RequestTaskServer, r *pb.T
 			return false
 		}
 	} else {
-		if r.Id <= prev.seq || now.Sub(prev.lastFrame) < 200*time.Millisecond {
+		if r.Id <= prev.seq {
 			return false
 		}
-		next.lastFrame = now
-		next.receive(r, now)
+		if now.Sub(prev.lastFrame) < 200*time.Millisecond {
+			// A skipped new sequence may contain recovery. Do not keep alerting
+			// on the previous snapshot while waiting for the next heartbeat.
+			next.outOfSync(r.Id)
+		} else {
+			next.lastFrame = now
+			next.receive(r, now)
+		}
 	}
 	next.lastAttempt = now
-	ask := (next.desynced || next.needEvents) && now.Sub(next.lastRequest) >= 5*time.Second
+	wait := 5 * time.Second
+	retryClock := next.clockLoss && next.Status == "ready"
+	if retryClock {
+		wait = max(wait, next.clockDelay)
+	}
+	ask := (next.desynced || retryClock) && now.Sub(next.lastRequest) >= wait
 	if ask {
 		next.lastRequest = now
+		if retryClock {
+			next.clockDelay = min(2*wait, 5*time.Minute)
+		}
 	}
 	h.docker.Store(&next)
 	return ask
@@ -139,7 +153,6 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	if !r.Successful && !p.Full && len(p.Rows)+len(p.Edits)+len(p.Removed) == 0 && (p.Failure == "engine" || p.Failure == "limit" || p.Failure == "") {
 		s.seq = r.Id
 		s.desynced = false
-		s.needEvents = false
 		s.EngineDown = p.Failure == "engine"
 		if p.Failure == "limit" {
 			s.Status = "limit"
@@ -159,16 +172,19 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 			s.loseEvents()
 		}
 		s.EventEpoch = p.Epoch
-		s.needEvents = false
 	}
 	// Bound agent clock error.
 	trusted := p.Sampled >= now.Unix()-10 && p.Sampled <= now.Unix()+10
-	if trusted && !p.Full && s.clockLoss {
-		s.needEvents = true
+	if trusted && p.Full {
+		s.clockDelay = 0
+		s.clockLoss = false
 	}
-	s.clockLoss = !trusted
+	if priorStatus != "ready" || !consecutive {
+		s.gap = r.Id
+	}
+	s.sampled, s.received = p.Sampled, now
 	if !trusted {
-		s.needEvents = false
+		s.clockLoss = true
 		// An empty restart list is not evidence of zero events. Only a new
 		// full checkpoint can attest the entire observation window again.
 		// Even a full resync between sentinel ticks must break continuity.
@@ -179,7 +195,7 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 			rows[i].Started = 0
 			rows[i].Crash = false
 			rows[i].Restarts = ""
-		} else if r.Started > p.Sampled || r.Started > now.Unix() {
+		} else if r.Started > p.Sampled {
 			// A bad display timestamp says nothing about separate event evidence.
 			rows[i].Started = 0
 		}
@@ -188,6 +204,16 @@ func (s *dockerSnapshot) receive(r *pb.TaskResult, now time.Time) {
 	s.desynced = false
 	s.Status = priorStatus
 	s.accept(rows, now)
+}
+
+func (s *dockerSnapshot) outOfSync(seq uint64) {
+	s.Status = "error"
+	if s.EngineDown {
+		s.EngineRevision = seq
+	}
+	s.EngineDown = false
+	s.desynced = true
+	s.loseEvents()
 }
 
 func (s *dockerSnapshot) heartbeat(payload []byte, now time.Time) bool {
@@ -199,13 +225,7 @@ func (s *dockerSnapshot) heartbeat(payload []byte, now time.Time) bool {
 	s.Polling = beat.Polling
 	s.scanLate = age > 360
 	if seq > s.seq || s.desynced {
-		s.Status = "error"
-		if s.EngineDown {
-			s.EngineRevision = seq
-		}
-		s.EngineDown = false
-		s.desynced = true
-		s.loseEvents()
+		s.outOfSync(seq)
 	} else if !s.scanLate && s.Status == "ready" {
 		checked := now.Unix() - int64(age)
 		if checked > s.UpdatedAt+1 {

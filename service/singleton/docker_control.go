@@ -57,6 +57,7 @@ type pendingDocker struct {
 	response chan *pb.DockerResponse
 }
 type dockerTicket struct {
+	rebuild            bool
 	rename             string
 	scope              *composeScope
 	token              string
@@ -185,7 +186,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	}
 	if op.Token != "" {
 		plan := operations.plans[id]
-		key.until, key.scope, key.rename = plan.until, plan.scope, plan.rename
+		key.until, key.scope, key.rename, key.rebuild = plan.until, plan.scope, plan.rename, plan.rebuild
 		if key != plan || !now.Before(plan.until) {
 			operations.Unlock()
 			return nil, invalidDocker
@@ -221,8 +222,16 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			} else {
 				pauseDocker(id, op.Name, false)
 			}
-			if op.Action == "run" {
-				pauseDocker(id, "ndm-"+op.ID[:24], true)
+			if key.rebuild {
+				// A backup or destination can already exist. Pause observation
+				// without retiring any baseline on a speculative name.
+				backup := "ndm-" + op.ID[:24]
+				if !slices.ContainsFunc(view.Containers, func(r model.DockerContainer) bool { return r.Name == backup }) {
+					pauseDocker(id, backup, false)
+				}
+				if key.rename != "" {
+					pauseDocker(id, key.rename, false)
+				}
 			}
 		}
 		return rel, nil
@@ -288,7 +297,11 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 					if json.Unmarshal([]byte(op.YAML), &proposed) != nil || proposed.Name == "" {
 						return nil, invalidDocker
 					}
+					key.rebuild = r.After == "rebuild"
 					if proposed.Name != op.Name {
+						if !key.rebuild {
+							return nil, invalidDocker
+						}
 						key.rename = proposed.Name
 					}
 					if !key.matchesRun(op.Name, r) {

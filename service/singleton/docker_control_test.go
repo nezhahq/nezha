@@ -227,3 +227,82 @@ func TestRunRenameRequiresConfirmedPair(t *testing.T) {
 	require.False(t, key.matchesRun("old", &pb.DockerResponse{}))
 	require.True(t, dockerTicket{}.matchesRun("old", &pb.DockerResponse{}))
 }
+
+func TestDockerRunMaintenance(t *testing.T) {
+	for _, scenario := range []string{"rename", "policy"} {
+		t.Run(scenario, func(t *testing.T) {
+			rebuild := scenario == "rename"
+			_, cleanup := setupTransferFixture(t)
+			t.Cleanup(cleanup)
+			replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleAdmin}})
+			stream := newCapturedTaskStream()
+			s := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
+			model.InitServer(s)
+			s.SetTaskStream(stream)
+			s.EnableDockerStream(stream, true)
+			replaceServerSharedForSecurityTest(t, s)
+			backup := "ndm-" + strings.Repeat("a", 24)
+			name, dest, after := backup, backup, "always"
+			if rebuild {
+				name, dest, after = "api", "api-new", "rebuild"
+			}
+			defer func() {
+				for _, n := range []string{name, dest, backup} {
+					clearPause(7, n)
+				}
+			}()
+			op := DockerOperation{Action: "run", Name: name, ID: strings.Repeat("a", 64), Revision: strings.Repeat("b", 64), YAML: `{"container_name":"` + dest + `"}`}
+			now := time.Now()
+			raw, err := proto.Marshal(&pb.DockerReport{Full: true, Sampled: now.Unix(), Rows: []*pb.DockerRow{{Id: op.ID, Name: name, Image: "repo", State: "running"}}})
+			require.NoError(t, err)
+			s.ReceiveDocker(stream, &pb.TaskResult{Id: 1, Type: 0x444f4302, Successful: true, Payload: raw}, now)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			for _, code := range []string{"preview", "reverted"} {
+				done := make(chan *DockerReply, 1)
+				go func() { reply, _ := ControlDocker(ctx, 7, 5, "login", op); done <- reply }()
+				var req pb.DockerCommand
+				select {
+				case task := <-stream.tasks:
+					require.NoError(t, proto.Unmarshal(task.Payload, &req))
+				case <-ctx.Done():
+					t.Fatal("no task")
+				}
+				resp := &pb.DockerResponse{Request: req.Request, Code: code}
+				if code == "preview" {
+					resp.Before, resp.After, resp.Token = "no", after, strings.Repeat("b", 32)
+					if rebuild {
+						resp.Before = "run"
+						resp.Added = []string{dest}
+						resp.Removed = []string{name}
+					}
+				} else {
+					active, deleted := pausedDocker(7, dest, time.Now())
+					require.True(t, active)
+					require.False(t, deleted)
+					m := dockerMonitor{}
+					key := dockerWatchKey{1, 7, dest}
+					w := dockerWatch{rule: &model.AlertRule{Rules: []*model.Rule{{Docker: &model.DockerCondition{Kind: "missing"}}}}}
+					if !rebuild {
+						w.id = op.ID
+					}
+					m.watches = map[dockerWatchKey]*dockerWatch{key: &w}
+					m.visit(&dockerSample{server: s}, key, &w, model.DockerContainer{ID: "temporary"}, time.Now())
+					require.Contains(t, m.watches, key)
+					if rebuild {
+						require.Empty(t, w.id)
+					} else {
+						require.Equal(t, op.ID, w.id)
+					}
+				}
+				data, err := proto.Marshal(resp)
+				require.NoError(t, err)
+				DockerResult(s, data)
+				reply := <-done
+				require.NotNil(t, reply)
+				require.Equal(t, code, reply.Code)
+				op.Token = reply.Token
+			}
+		})
+	}
+}

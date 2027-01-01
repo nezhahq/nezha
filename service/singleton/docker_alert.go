@@ -29,7 +29,7 @@ type dockerWatch struct {
 	since, last, coverage, retry time.Time
 	backoff                      time.Duration
 	active                       bool
-	receipts                     map[uint64]time.Time
+	receipts                     map[uint64]dockerReceipt
 	partial                      bool
 	incident                     uint64
 	incidentStart                time.Time // Observed locally. Never reconstruct a duration after a restart.
@@ -360,7 +360,7 @@ func (m *dockerMonitor) visit(s *dockerSample, k dockerWatchKey, w *dockerWatch,
 		return
 	}
 	if w.rule.Rules[0].Docker.Kind == "missing" {
-		r.AlertRevision = s.view.LastSeenSeq(k.name)
+		r.AlertRevision = s.view.LastSeenSeq(k.name, w.rule.Rules[0].Docker.Image)
 	}
 	known, bad := w.observe(w.rule.Rules[0], s.view, r, now)
 	m.transition(k, w, s.server, known, bad, now)
@@ -420,7 +420,7 @@ func (w *dockerWatch) observe(rule *model.Rule, v model.DockerInventory, r model
 				if w.coverage.IsZero() {
 					w.coverage = now
 				}
-				count, ok := restartCount(r.Restarts, now.Unix(), int64(rule.Duration))
+				count, ok := restartCount(r.Restarts, v.AgentTime(now), int64(rule.Duration))
 				if ok {
 					bad = count >= p.Count
 					known = bad || running && now.Sub(w.coverage) >= time.Duration(rule.Duration)*time.Second
@@ -464,12 +464,19 @@ func restartCount(raw string, now, window int64) (int, bool) {
 
 // One delivery owns the ledger until completion under the monitor lock.
 // Keep only current group members and never retain webhook configuration.
+type dockerReceipt struct {
+	Revision  time.Time
+	Container string
+}
+
 type dockerDelivery struct {
-	alert    bool
-	receipts map[uint64]time.Time
-	guard    func() bool
-	monitor  *dockerMonitor
-	ack      func()
+	container string
+	recovery  func(string) string
+	alert     bool
+	receipts  map[uint64]dockerReceipt
+	guard     func() bool
+	monitor   *dockerMonitor
+	ack       func()
 }
 
 type dockerDeliveryKey struct{}
@@ -484,16 +491,16 @@ func (d dockerDelivery) prune(recipients map[uint64]*model.Notification) {
 		d.monitor.mu.Lock()
 		defer d.monitor.mu.Unlock()
 	}
-	for id, revision := range d.receipts {
-		if n := recipients[id]; n == nil || !revision.Equal(n.UpdatedAt) {
+	for id, receipt := range d.receipts {
+		if n := recipients[id]; n == nil || !receipt.Revision.Equal(n.UpdatedAt) {
 			delete(d.receipts, id)
 		}
 	}
 }
 
 func (d dockerDelivery) wanted(n *model.Notification) bool {
-	revision, seen := d.receipts[n.ID]
-	return d.guard == nil || d.alert != (seen && revision.Equal(n.UpdatedAt))
+	receipt, seen := d.receipts[n.ID]
+	return d.guard == nil || d.alert != (seen && receipt.Revision.Equal(n.UpdatedAt))
 }
 
 func (d dockerDelivery) delivered(n *model.Notification) {
@@ -505,7 +512,7 @@ func (d dockerDelivery) delivered(n *model.Notification) {
 		defer d.monitor.mu.Unlock()
 	}
 	if d.alert {
-		d.receipts[n.ID] = n.UpdatedAt
+		d.receipts[n.ID] = dockerReceipt{n.UpdatedAt, d.container}
 	} else {
 		delete(d.receipts, n.ID)
 	}
@@ -640,6 +647,7 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 		w.backoff = 0
 		if bad {
 			w.incident = 0
+			w.notifiedID = ""
 		}
 	}
 	if w.incident == 0 {
@@ -669,15 +677,22 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 		return slices.Contains(Alerts, a) && a.Enabled()
 	}
 	if w.receipts == nil {
-		w.receipts = make(map[uint64]time.Time)
+		w.receipts = make(map[uint64]dockerReceipt)
 	}
-	delivery := dockerDelivery{alert: bad, receipts: w.receipts, guard: guard, monitor: m, ack: func() {
+	delivery := dockerDelivery{alert: bad, container: w.notifiedID, receipts: w.receipts, guard: guard, monitor: m, ack: func() {
 		if m.watches[k] == w {
 			w.partial = true
 			w.dirty = true
 			m.flush()
 		}
 	}}
+	if !bad {
+		// An earlier incident may still be open for just one channel.
+		delivery.recovery = func(id string) string {
+			previous := dockerWatch{rule: a, notifiedID: id}
+			return previous.message(server, k.name, true, now)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), dockerDeliveryKey{}, delivery), 30*time.Second)
 
 	w.sending, w.cancel = bad, cancel
