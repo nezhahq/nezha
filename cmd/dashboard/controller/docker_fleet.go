@@ -21,9 +21,8 @@ type fleetNode struct {
 }
 
 type fleetPage struct {
-	Disabled bool        `json:"disabled,omitempty"`
-	Nodes    []fleetNode `json:"nodes"`
-	Next     uint64      `json:"next,omitempty"`
+	Nodes []fleetNode `json:"nodes"`
+	Next  uint64      `json:"next,omitempty"`
 }
 
 // Version hints are not a selection or an authorization grant.

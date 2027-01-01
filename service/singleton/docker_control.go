@@ -29,8 +29,6 @@ type DockerOperation struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Action   string `json:"action"`
-	Value    string `json:"value,omitempty"`
-	Old      int    `json:"old,omitempty"`
 	Token    string `json:"token,omitempty"`
 	Confirm  string `json:"confirm,omitempty"`
 }
@@ -98,11 +96,11 @@ func DockerResult(server *model.Server, raw []byte) {
 	}
 }
 func (op DockerOperation) valid() bool {
-	if op.Old < 0 || op.Old > 65535 || len(op.ID) != 64 || len(op.Name) > 255 || len(op.Token) > 64 || len(op.Value) > 20 || !safeValue.MatchString(op.Value) {
+	if len(op.ID) != 64 || len(op.Name) > 255 || len(op.Token) > 64 {
 		return false
 	}
 	if op.Action == "compose" || op.Action == "run" && op.File == 0 {
-		return op.File >= 0 && op.File < maxComposeFiles && op.Old == 0 && op.Value == "" && op.Confirm == "" &&
+		return op.File >= 0 && op.File < maxComposeFiles && op.Confirm == "" &&
 			(op.YAML == "" && op.Revision == "" && op.Token == "" || validSource(op.YAML, op.Revision))
 	}
 	if op.File != 0 || op.YAML != "" || op.Revision != "" {
@@ -113,9 +111,7 @@ func (op DockerOperation) valid() bool {
 		return op.Name != "" && (op.Token == "" && op.Confirm == "" || op.Token != "" && op.Confirm == op.Name)
 	case "start", "stop", "restart":
 		// Old browser previews do not confirm the target and must never execute.
-		return op.Name != "" && op.Confirm == op.Name && op.Token == "" && op.Value == "" && op.Old == 0
-	case "policy", "port":
-		return op.Confirm == ""
+		return op.Name != "" && op.Confirm == op.Name && op.Token == ""
 	}
 	return false
 }
@@ -155,7 +151,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 					return row.Compose != nil && *row.Compose
 				case "delete":
 					return row.State == "exited"
-				case "policy", "port", "run":
+				case "run":
 					return row.Compose != nil && !*row.Compose
 				}
 				return true
@@ -200,7 +196,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	operations.Unlock()
 	defer func() { operations.Lock(); delete(operations.pending, id); operations.Unlock() }()
 
-	request := &pb.DockerCommand{Request: p.request, Expires: now.Unix() + 8, Id: op.ID, Name: op.Name, Action: op.Action, Old: int32(op.Old), Value: op.Value, Token: op.Token, Confirm: op.Confirm, File: int32(op.File), Revision: op.Revision, Yaml: op.YAML}
+	request := &pb.DockerCommand{Request: p.request, Expires: now.Unix() + 8, Id: op.ID, Name: op.Name, Action: op.Action, Token: op.Token, Confirm: op.Confirm, File: int32(op.File), Revision: op.Revision, Yaml: op.YAML}
 	raw, err := proto.Marshal(request)
 	if err != nil || len(raw) > DockerControlLimit {
 		return nil, invalidDocker
@@ -225,7 +221,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			} else {
 				pauseDocker(id, op.Name, false)
 			}
-			if op.Action == "port" || op.Action == "run" {
+			if op.Action == "run" {
 				pauseDocker(id, "ndm-"+op.ID[:24], true)
 			}
 		}

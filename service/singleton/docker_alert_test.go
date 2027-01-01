@@ -347,7 +347,7 @@ func TestDockerNotification(t *testing.T) {
 	server := &model.Server{Common: model.Common{ID: 7}, Name: "demo", GeoIP: &model.GeoIP{IP: model.IP{IPv4Addr: "192.0.2.1"}}}
 	p := &model.DockerCondition{Kind: "unhealthy"}
 	w := dockerWatch{
-		rule: &model.AlertRule{Common: model.Common{ID: 9}, Name: "web\nchecks", Rules: []*model.Rule{{Docker: p}}},
+		rule:       &model.AlertRule{Common: model.Common{ID: 9}, Name: "web\nchecks", Rules: []*model.Rule{{Docker: p}}},
 		notifiedID: strings.Repeat("a", 64), incidentStart: now.Add(-65 * time.Second),
 	}
 	msg := w.message(server, "api", false, now)

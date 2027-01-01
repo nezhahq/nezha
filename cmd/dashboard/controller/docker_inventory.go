@@ -238,7 +238,7 @@ func controlDocker(c *gin.Context) (result *singleton.DockerReply, err error) {
 func dockerAudit(uid, id uint64, op singleton.DockerOperation, reply *singleton.DockerReply) model.MCPAuditLog {
 	entry := model.MCPAuditLog{UserID: uid, ServerID: id, Tool: "docker.invalid", Outcome: "denied"}
 	switch op.Action {
-	case "start", "stop", "restart", "delete", "compose", "run", "port", "policy":
+	case "start", "stop", "restart", "delete", "compose", "run":
 		entry.Tool = "docker." + op.Action
 	}
 	if len(op.ID) == 64 {

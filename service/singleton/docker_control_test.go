@@ -12,6 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRejectStandaloneDockerEdits(t *testing.T) {
+	for _, action := range []string{"port", "policy"} {
+		op := DockerOperation{ID: strings.Repeat("a", 64), Name: "app", Action: action}
+		require.False(t, op.valid(), action)
+	}
+}
+
 func TestDockerControlInFlight(t *testing.T) {
 	scenarios := []string{"metadata", "owner", "epoch", "demoted", "stream", "timeout", "confirmed-refusal", "private-reason", "source", "source-run", "source-demoted", "source-path", "source-index", "edit", "unexpected-source"}
 	reasons := []string{"compose_labels", "compose_path", "compose_mismatch", "compose_yaml", "compose_cli", "compose_unsafe"}

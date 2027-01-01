@@ -44,7 +44,6 @@ func TestDockerFleetScopeAndCursor(t *testing.T) {
 	require.Error(t, err)
 	r, err := read("", 7, false)
 	require.NoError(t, err)
-	require.False(t, r.Disabled)
 	require.Len(t, r.Nodes, 32)
 	require.EqualValues(t, 33, r.Next)
 	for _, s := range r.Nodes {
