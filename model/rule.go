@@ -40,6 +40,7 @@ type CycleAdjustment struct {
 const MaxCycleAdjustmentBytes = 1<<53 - 1
 
 type Rule struct {
+	Docker           *DockerCondition           `json:"docker,omitempty"`
 	CycleAdjustments map[uint64]CycleAdjustment `json:"cycle_adjustments,omitempty" validate:"optional"`
 	// 指标类型，cpu、gpu/gpu_max、memory、swap、disk、net_in_speed、net_out_speed
 	// net_all_speed、transfer_in、transfer_out、transfer_all、offline

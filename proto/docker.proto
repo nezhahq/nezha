@@ -1,0 +1,90 @@
+syntax = "proto3";
+option go_package = "./proto";
+package proto;
+
+// Negotiated on the existing task stream. A full report may contain zero rows.
+message DockerReport {
+  uint64 epoch = 1;
+  int64 sampled = 2;
+  bool full = 3;
+  repeated DockerRow rows = 4;
+  repeated DockerEdit edits = 5;
+  repeated string removed = 6;
+  string failure = 7;
+}
+
+message DockerRow {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  string state = 4;
+  string health = 5;
+  string network_mode = 6;
+  int64 created = 7;
+  int64 started = 8;
+  bool compose = 9;
+  bool crash = 10;
+  string restarts = 11;
+  DockerBindings bindings = 12;
+}
+
+message DockerBindings {
+  bool limited = 1;
+  repeated DockerPort ports = 2;
+}
+
+message DockerPort {
+  string ip = 1;
+  uint32 public_port = 2;
+  uint32 private_port = 3;
+  string type = 4;
+}
+
+message DockerEdit {
+  string id = 1;
+  string name = 2;
+  string state = 3;
+  string health = 4;
+  optional int64 started = 5;
+}
+
+message DockerHeartbeat {
+  uint64 sequence = 1;
+  uint32 age = 2;
+  bool polling = 3;
+}
+
+message DockerCommand {
+  string request = 1;
+  int64 expires = 2;
+  string id = 3;
+  string name = 4;
+  string action = 5;
+  string value = 6;
+  int32 old = 7;
+  string token = 8;
+  string confirm = 9;
+  int32 file = 10;
+  string revision = 11;
+  string yaml = 12;
+}
+
+message DockerResponse {
+  string request = 1;
+  string code = 2;
+  string token = 3;
+  string before = 4;
+  string after = 5;
+  string reason = 6;
+  bool compose = 7;
+  string work_dir = 8;
+  string project = 9;
+  string service = 10;
+  repeated string files = 11;
+  int32 replicas = 12;
+  string yaml = 13;
+  string revision = 14;
+  repeated string affected = 15;
+  repeated string removed = 16;
+  repeated string added = 17;
+}

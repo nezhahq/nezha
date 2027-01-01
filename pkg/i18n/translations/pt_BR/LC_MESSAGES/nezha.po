@@ -645,6 +645,71 @@ msgstr ""
 "] Essas tarefas não serão executadas corretamente. Conserte as no painel de "
 "administração."
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "O contêiner parou inesperadamente"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "O contêiner voltou a funcionar"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "Falha na verificação de integridade"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "Verificação de integridade bem-sucedida"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "Reinicializações frequentes"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "A frequência de reinicializações voltou ao normal"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "Contêiner não encontrado"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "Contêiner detectado novamente"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "Mecanismo indisponível"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "Mecanismo disponível novamente"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "Contêiner: %s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "Regra: %s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "Duração: %s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "Horário: %s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "Limite de reinicializações: %d em %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr "Incidente"

@@ -640,6 +640,71 @@ msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr ""
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "コンテナが予期せず停止しました"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "コンテナの稼働が再開しました"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "ヘルスチェックに失敗しました"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "ヘルスチェックに成功しました"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "再起動が頻発しています"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "再起動の頻度が正常に戻りました"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "コンテナが見つかりません"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "コンテナを再検出しました"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "エンジンに接続できません"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "エンジンへの接続が復旧しました"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "コンテナ：%s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "ルール：%s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "継続時間：%s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "時刻：%s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "再起動のしきい値：%d 回 / %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr ""

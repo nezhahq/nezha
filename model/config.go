@@ -46,6 +46,8 @@ type ConfigForGuests struct {
 }
 
 type ConfigDashboard struct {
+	DockerVisibility string `koanf:"docker_visibility" json:"docker_visibility,omitempty"`
+
 	InstallHost string `koanf:"install_host" json:"install_host,omitempty"`
 	// AgentTLS controls the transport emitted by Agent installation commands.
 	// false intentionally supports trusted private networks and does not provide

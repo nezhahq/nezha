@@ -642,6 +642,71 @@ msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr ""
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "Containerul s-a oprit în mod neașteptat"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "Containerul rulează din nou"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "Verificarea stării a eșuat"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "Verificarea stării a reușit"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "Reporniri frecvente"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "Frecvența repornirilor a revenit la normal"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "Containerul lipsește"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "Container detectat din nou"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "Motor indisponibil"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "Motor disponibil din nou"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "Container: %s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "Regulă: %s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "Durată: %s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "Ora: %s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "Prag de reporniri: %d în %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr ""

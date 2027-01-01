@@ -31,6 +31,7 @@ func listConfig(c *gin.Context) (*model.SettingResponse, error) {
 	}
 
 	config := singleton.Conf.SettingsSnapshot()
+	config.DockerVisibility = visibility(config.ConfigDashboard)
 	config.Language = strings.ReplaceAll(config.Language, "_", "-")
 
 	conf := model.SettingResponse{
@@ -49,7 +50,11 @@ func listConfig(c *gin.Context) (*model.SettingResponse, error) {
 	if !authorized || !isAdmin {
 		configForGuests := config.ConfigForGuests
 		var configDashboard model.ConfigDashboard
+		if config.DockerVisibility == "public" {
+			configDashboard.DockerVisibility = "public"
+		}
 		if authorized {
+			configDashboard.DockerVisibility = config.DockerVisibility
 			configDashboard.AgentTLS = config.AgentTLS
 			// Reuse the committed snapshot instead of racing host persistence/rollback.
 			configDashboard.InstallHost = config.InstallHost
