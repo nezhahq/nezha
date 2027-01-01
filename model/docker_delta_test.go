@@ -116,3 +116,59 @@ func TestDockerClockLossRequiresFullEvidence(t *testing.T) {
 		require.Equal(t, "95", snap.Containers[0].Restarts)
 	}
 }
+
+func TestDockerFailureAcrossGapAndClockCorrection(t *testing.T) {
+	s := &Server{}
+	InitServer(s)
+	stream := &raceProbeStream{}
+	s.SetTaskStream(stream)
+	s.EnableDockerStream(stream, false)
+	now := time.Now()
+	send := func(n uint64, p *pb.DockerReport) bool {
+		now = now.Add(time.Second)
+		return s.ReceiveDocker(stream, &pb.TaskResult{Id: n, Successful: p.Failure == "", Type: 0x444f4302, Payload: dockerPayload(t, p)}, now)
+	}
+	full := func() *pb.DockerReport { return &pb.DockerReport{Full: true, Epoch: 9, Sampled: now.Unix()} }
+	send(1, full())
+	send(3, &pb.DockerReport{Failure: "engine"})
+	for range 9 {
+		now = now.Add(20 * time.Second)
+		s.ReceiveDocker(stream, &pb.TaskResult{Type: TaskTypeKeepalive, Payload: dockerPayload(t, &pb.DockerHeartbeat{Sequence: 3})}, now)
+		require.True(t, s.DockerInventory(now).EngineDown)
+	}
+	send(2, full())
+	require.True(t, s.DockerInventory(now).EngineDown)
+	send(4, &pb.DockerReport{Sampled: now.Unix()})
+	require.NotEqual(t, "ready", s.DockerInventory(now).Status)
+	send(5, full())
+	send(6, &pb.DockerReport{Sampled: now.Unix() - 15})
+	require.Zero(t, s.DockerInventory(now).EventEpoch)
+	now = now.Add(6 * time.Second)
+	require.True(t, send(7, &pb.DockerReport{Sampled: now.Unix()}))
+	require.False(t, send(8, &pb.DockerReport{Sampled: now.Unix()}))
+	require.False(t, send(9, full()))
+	require.EqualValues(t, 9, s.DockerInventory(now).EventEpoch)
+}
+
+func TestDockerInterruptionsBeforeAlertTick(t *testing.T) {
+	var snap dockerSnapshot
+	now := time.Now()
+	row := &pb.DockerRow{Id: strings.Repeat("b", 64), Name: "api", Image: "api", State: "running", Health: "unhealthy"}
+	send := func(n uint64, rows ...*pb.DockerRow) {
+		snap.receive(&pb.TaskResult{Id: n, Successful: true, Payload: dockerPayload(t, &pb.DockerReport{Sampled: now.Unix(), Full: true, Rows: rows})}, now)
+	}
+	send(1, row)
+	send(2, row)
+	require.EqualValues(t, 1, snap.Containers[0].AlertRevision)
+	row.Health = "healthy"
+	send(3, row)
+	row.Health = "unhealthy"
+	send(4, row)
+	require.EqualValues(t, 4, snap.Containers[0].AlertRevision)
+	send(5)
+	v := snap.DockerInventory
+	send(6, row)
+	send(7)
+	require.EqualValues(t, 5, v.LastSeenSeq("api"))
+	require.EqualValues(t, 7, snap.LastSeenSeq("api"))
+}

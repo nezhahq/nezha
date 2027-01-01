@@ -388,6 +388,15 @@ func removeDeletedAlertRuleServers(tx *gorm.DB, deleted []uint64) (map[uint64]si
 			UpdateColumns(map[string]any{"rules_raw": string(data), "updated_at": revision}).Error; err != nil {
 			return nil, err
 		}
+		// Keep unaffected Docker incidents on the new revision, even when the
+		// Dashboard restarts before the next monitoring tick.
+		if len(rules) == 1 && rules[0] != nil && rules[0].Docker != nil {
+			if err := tx.Model(&model.DockerAlertState{}).
+				Where("rule_id = ? AND revision = ? AND server_id NOT IN ?", ar.ID, ar.UpdatedAt.UnixNano(), deleted).
+				UpdateColumn("revision", revision.UnixNano()).Error; err != nil {
+				return nil, err
+			}
+		}
 		changed[ar.ID] = singleton.AlertRuleRevision{Rules: rules, UpdatedAt: revision}
 	}
 	return changed, nil

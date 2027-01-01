@@ -28,7 +28,7 @@ func (m *dockerMonitor) restore(rules map[uint64]*model.AlertRule) error {
 			continue
 		}
 		w := &dockerWatch{
-			rule: a, owner: row.Owner, id: row.ContainerID, stored: true,
+			rule: a, owner: row.Owner, id: row.ContainerID, notifiedID: row.NotifiedID, stored: true,
 			active: row.Active, partial: row.Partial, sending: row.Sending,
 		}
 		if row.Receipts != "" {
@@ -89,14 +89,14 @@ func (m *dockerMonitor) flush() {
 	var changed []model.DockerAlertState
 	var cleared []*dockerWatch
 	for k, w := range m.watches {
-		if !w.dirty || w.cancel != nil {
+		if !w.dirty {
 			continue
 		}
 		row := model.DockerAlertState{RuleID: k.rule, ServerID: k.server, Name: k.name}
 		if w.durable() {
 			row.Revision = w.rule.UpdatedAt.UnixNano()
 			row.Owner = w.owner
-			row.ContainerID = w.id
+			row.ContainerID, row.NotifiedID = w.id, w.notifiedID
 			row.Active, row.Partial, row.Sending = w.active, w.partial, w.sending
 			if len(w.receipts) > 0 {
 				data, err := json.Marshal(w.receipts)

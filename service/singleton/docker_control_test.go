@@ -208,3 +208,15 @@ func TestComposeRemovalRequiresVerifiedDeployment(t *testing.T) {
 		require.Equal(t, "uncertain", scope.complete(42, r).Code)
 	}
 }
+
+func TestRunRenameRequiresConfirmedPair(t *testing.T) {
+	key := dockerTicket{rename: "new"}
+	r := &pb.DockerResponse{Removed: []string{"old"}, Added: []string{"new"}}
+	require.True(t, key.matchesRun("old", r))
+	require.False(t, key.matchesRun("other", r))
+	require.False(t, dockerTicket{}.matchesRun("old", r))
+	r.Added[0] = "other"
+	require.False(t, key.matchesRun("old", r))
+	require.False(t, key.matchesRun("old", &pb.DockerResponse{}))
+	require.True(t, dockerTicket{}.matchesRun("old", &pb.DockerResponse{}))
+}

@@ -571,7 +571,9 @@ func (c *NotificationClass) sendRecipient(ctx context.Context, notificationGroup
 	if cacheKey != "" {
 		if value, exists := Cache.Get(cacheKey); exists {
 			history = value.(NotificationHistory)
-			if time.Now().Before(history.Until) {
+			// Docker receipts identify the recipient revision. A mute entry can
+			// refer to a previous destination under the same ID.
+			if delivery.guard == nil && time.Now().Before(history.Until) {
 				return true // this recipient already received this phase
 			}
 		}

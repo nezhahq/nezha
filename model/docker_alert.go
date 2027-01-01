@@ -65,7 +65,7 @@ type DockerAlertState struct {
 	Name                     string `gorm:"primaryKey"`
 	Revision                 int64
 	Owner                    uint64
-	ContainerID              string
+	ContainerID, NotifiedID  string
 	Active, Partial, Sending bool
 	Receipts                 string
 }

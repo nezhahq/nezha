@@ -11,28 +11,31 @@ import (
 )
 
 type DockerContainer struct {
-	Compose  *bool       `json:"compose,omitempty"`
-	Crash    bool        `json:"-"`
-	Restarts string      `json:"-"`
-	Mode     string      `json:"network_mode,omitempty"`
-	Ports    DockerPorts `json:"ports,omitempty"`
-	Created  int64       `json:"created,omitempty"`
-	Started  int64       `json:"started,omitempty"`
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	Image    string      `json:"image"`
-	State    string      `json:"state"`
-	Health   string      `json:"health,omitempty"`
+	AlertRevision uint64      `json:"-"`
+	Compose       *bool       `json:"compose,omitempty"`
+	Crash         bool        `json:"-"`
+	Restarts      string      `json:"-"`
+	Mode          string      `json:"network_mode,omitempty"`
+	Ports         DockerPorts `json:"ports,omitempty"`
+	Created       int64       `json:"created,omitempty"`
+	Started       int64       `json:"started,omitempty"`
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	Image         string      `json:"image"`
+	State         string      `json:"state"`
+	Health        string      `json:"health,omitempty"`
 }
 
 type DockerInventory struct {
-	CanEdit           bool              `json:"can_edit,omitempty"`
-	DisabledReason    string            `json:"disabled_reason,omitempty"`
-	MonitoringSkipped int               `json:"monitoring_skipped,omitempty"`
-	Manage            bool              `json:"manage,omitempty"`
-	Summary           *[4]int           `json:"summary,omitempty"`
-	EventEpoch        uint64            `json:"-"`
-	EventLoss         uint64            `json:"-"`
+	CanEdit           bool    `json:"can_edit,omitempty"`
+	DisabledReason    string  `json:"disabled_reason,omitempty"`
+	MonitoringSkipped int     `json:"monitoring_skipped,omitempty"`
+	Manage            bool    `json:"manage,omitempty"`
+	Summary           *[4]int `json:"summary,omitempty"`
+	EventEpoch        uint64  `json:"-"`
+	EventLoss         uint64  `json:"-"`
+	EngineRevision    uint64  `json:"-"`
+	removed           map[string]uint64
 	EngineDown        bool              `json:"-"`
 	ServerTime        int64             `json:"server_time,omitempty"`
 	Session           string            `json:"-"`
@@ -52,6 +55,8 @@ type dockerSnapshot struct {
 	lastAttempt time.Time
 	seq         uint64
 	desynced    bool
+	needEvents  bool
+	clockLoss   bool
 	scanLate    bool
 	lastFrame   time.Time
 	lastRequest time.Time
@@ -79,7 +84,50 @@ var (
 	dockerState = regexp.MustCompile("^(created|restarting|running|removing|paused|exited|dead)$")
 )
 
+// LastSeenSeq tracks a return followed by another removal between alert ticks.
+func (v DockerInventory) LastSeenSeq(name string) uint64 { return v.removed[name] }
+
 func (snap *dockerSnapshot) accept(rows []DockerContainer, now time.Time) {
+	// Both lists are sorted by name. Advance only the affected alert timers.
+	old := snap.Containers
+	var removed map[string]uint64
+	noteRemoval := func(name string) {
+		if removed == nil {
+			removed = make(map[string]uint64)
+			for k, seq := range snap.removed {
+				removed[k] = seq
+			}
+		}
+		if len(removed) >= 512 {
+			// Retain every removal from the current report under the inventory bound.
+			for k, seq := range removed {
+				if seq != snap.seq {
+					delete(removed, k)
+				}
+			}
+		}
+		removed[name] = snap.seq
+	}
+	for i, r := range rows {
+		for len(old) > 0 && old[0].Name < r.Name {
+			noteRemoval(old[0].Name)
+			old = old[1:]
+		}
+		rows[i].AlertRevision = snap.seq
+		if len(old) > 0 && old[0].Name == r.Name {
+			prev := old[0]
+			old = old[1:]
+			if snap.Status == "ready" && prev.ID == r.ID && prev.Health == r.Health && prev.State == r.State && prev.Crash == r.Crash {
+				rows[i].AlertRevision = prev.AlertRevision
+			}
+		}
+	}
+	for _, prev := range old {
+		noteRemoval(prev.Name)
+	}
+	if removed != nil {
+		snap.removed = removed
+	}
 	snap.Status = "ready"
 	snap.UpdatedAt = now.Unix()
 	if snap.Containers != nil && slices.Equal(snap.Containers, rows) {

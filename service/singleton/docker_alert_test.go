@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/nezhahq/nezha/model"
 	pb "github.com/nezhahq/nezha/proto"
 	"github.com/patrickmn/go-cache"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/driver/sqlite"
@@ -140,6 +142,76 @@ func TestDockerRestartEvidenceAcrossReports(t *testing.T) {
 	}
 }
 
+func TestDockerBetweenTicks(t *testing.T) {
+	start := time.Unix(1000, 0)
+	server := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
+	model.InitServer(server)
+	stream := newCapturedTaskStream()
+	server.SetTaskStream(stream)
+	server.EnableDockerStream(stream, false)
+	row := &pb.DockerRow{Id: strings.Repeat("a", 64), Name: "web", Image: "sample", State: "running", Health: "unhealthy"}
+	var seq uint64
+	report := func(sec int, present bool) model.DockerInventory {
+		now := start.Add(time.Duration(sec) * time.Second)
+		seq++
+		frame := &pb.DockerReport{Full: true, Sampled: now.Unix()}
+		if present {
+			frame.Rows = []*pb.DockerRow{row}
+		}
+		raw, err := proto.Marshal(frame)
+		require.NoError(t, err)
+		require.False(t, server.ReceiveDocker(stream, &pb.TaskResult{Id: seq, Type: 0x444f4302, Successful: true, Payload: raw}, now))
+		return server.DockerInventory(now)
+	}
+	view := report(0, true)
+	rule := &model.Rule{Docker: &model.DockerCondition{Kind: "unhealthy"}, Duration: 60}
+	w := dockerWatch{}
+	sample := func(sec int) bool {
+		known, bad := w.observe(rule, view, view.Containers[0], start.Add(time.Duration(sec)*time.Second))
+		return known && bad
+	}
+	for sec := 0; sec <= 57; sec += 3 {
+		require.False(t, sample(sec))
+	}
+	row.Health = "healthy"
+	report(58, true)
+	row.Health = "unhealthy"
+	view = report(59, true)
+	for sec := 60; sec < 120; sec += 3 {
+		require.False(t, sample(sec))
+	}
+	require.True(t, sample(120))
+	// Briefly reappearing under the same name also resets absence.
+	rule.Docker.Kind = "missing"
+	w.rule = &model.AlertRule{Rules: []*model.Rule{rule}}
+	m := dockerMonitor{}
+	visit := func(sec int) {
+		m.visit(&dockerSample{server: server, view: view}, dockerWatchKey{name: "web"}, &w, model.DockerContainer{}, start.Add(time.Duration(sec)*time.Second))
+	}
+	view = report(121, false)
+	visit(123)
+	report(124, true)
+	view = report(125, false)
+	visit(126)
+	require.Equal(t, start.Add(126*time.Second), w.since)
+
+	lease := server.AttachStateStream(alertTestStateStream{})
+	defer lease.Clear()
+	now := time.Now()
+	reportTime := now.Add(-time.Second)
+	real := &pb.DockerReport{Full: true, Sampled: reportTime.Unix()}
+	b, err := proto.Marshal(real)
+	require.NoError(t, err)
+	require.False(t, server.ReceiveDocker(stream, &pb.TaskResult{Id: seq + 1, Type: 0x444f4302, Successful: true, Payload: b}, reportTime))
+	require.True(t, lease.UpdateState(&model.HostState{}, now.Add(-2*model.AlertSampleMaxAge)))
+	require.Empty(t, dockerObservation(server).Status)
+	// A new report can arrive after the tick starts and before this server is read.
+	scanStart := now.Add(-time.Millisecond)
+	require.True(t, lease.UpdateState(&model.HostState{}, now))
+	require.True(t, server.RuntimeSnapshot().LastActive.After(scanStart))
+	require.Equal(t, "ready", dockerObservation(server).Status)
+}
+
 func TestDockerCoverageFairAndBounded(t *testing.T) {
 	server := &model.Server{Common: model.Common{ID: 7, UserID: 8}}
 	model.InitServer(server)
@@ -205,6 +277,46 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	require.Zero(t, coverage.skipped)
 	require.NotNil(t, m.watches[dockerWatchKey{rules[0].ID, 7, "newname"}])
 	require.Len(t, m.watches, 7*513)
+	// Rebalance while the last baseline is disappearing on the full server.
+	var seq uint64 = 2
+	for _, otherFirst := range []bool{false, true} {
+		var full dockerMonitor
+		full.tick(rules[:8], now)
+		require.Len(t, full.watches, dockerWatchLimit)
+		combined := append(slices.Clone(rules[:8]), &own)
+		if otherFirst {
+			slices.Reverse(combined)
+		}
+		saved := rows
+		rows = rows[:511]
+		seq++
+		report(seq, now.Add(time.Duration(seq+1)*time.Second))
+		c := full.tick(combined, now.Add(time.Second))
+		for _, r := range rules[:8] {
+			w := full.watches[dockerWatchKey{r.ID, 7, "app511"}]
+			require.NotNil(t, w)
+			require.False(t, w.since.IsZero())
+		}
+		require.Equal(t, 1, c.skipped)
+		require.Equal(t, 1, (*full.skipped.Load())[7])
+		require.NotNil(t, full.watches[dockerWatchKey{10, 8, "web"}])
+		rows = saved
+		seq++
+		report(seq, now.Add(time.Duration(seq+1)*time.Second))
+	}
+
+	// All slots held by pending incidents. Never erase one silently.
+	var pending dockerMonitor
+	pending.tick(rules[:8], now)
+	all := rows
+	rows = nil
+	report(7, now.Add(8*time.Second))
+	noRoom := pending.tick(append(slices.Clone(rules[:8]), &own), now.Add(3*time.Second))
+	require.Equal(t, 1, noRoom.skipped)
+	require.Equal(t, 1, (*pending.skipped.Load())[8])
+	require.Len(t, pending.watches, dockerWatchLimit)
+	rows = all
+	report(8, now.Add(9*time.Second))
 	// Narrow or unmatched rules must leave spare slots to broad rules.
 	for i, filter := range []struct {
 		name, image string
@@ -230,7 +342,7 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 }
 
 func TestDockerPartialRecovery(t *testing.T) {
-	for _, scenario := range []string{"partial", "retry", "removed", "edited", "revoked"} {
+	for _, scenario := range []string{"partial", "retry", "removed", "edited", "revoked", "redirect", "saturated"} {
 		t.Run(scenario, func(t *testing.T) {
 			before, oldCache, oldAlerts := NotificationShared, Cache, Alerts
 			defer func() { NotificationShared, Cache, Alerts = before, oldCache, oldAlerts }()
@@ -275,8 +387,23 @@ func TestDockerPartialRecovery(t *testing.T) {
 			step(0, true)
 			step(3, true)
 			require.Equal(t, map[uint64]int{1: 1, 2: 1}, alerts)
-			Cache.Flush()
+
 			switch scenario {
+			case "redirect":
+				nc.listMu.Lock()
+				nc.groupToIDList[3][1] = &model.Notification{Common: model.Common{ID: 1, UpdatedAt: now}}
+				nc.listMu.Unlock()
+				step(36, true)
+				require.Equal(t, map[uint64]int{1: 2, 2: 2}, alerts)
+			case "saturated":
+				for range cap(m.slots) {
+					m.slots <- struct{}{}
+				}
+				step(36, false)
+				for range cap(m.slots) {
+					<-m.slots
+				}
+				fallthrough
 			case "retry":
 				step(36, true)
 				step(39, true)
@@ -293,14 +420,14 @@ func TestDockerPartialRecovery(t *testing.T) {
 				UserLock.Unlock()
 			}
 			recovery := 6
-			if scenario == "retry" {
+			if scenario == "retry" || scenario == "redirect" || scenario == "saturated" {
 				recovery = 42
 			}
 			step(recovery, false)
 			step(recovery+3, false)
 			step(recovery+6, false)
 			switch scenario {
-			case "retry":
+			case "retry", "redirect", "saturated":
 				require.Equal(t, map[uint64]int{1: 1, 2: 1}, recoveries)
 			case "partial":
 				require.Equal(t, map[uint64]int{1: 1}, recoveries)
@@ -420,6 +547,14 @@ func dockerTestServer(t *testing.T, id, owner uint64, now time.Time) (*model.Ser
 	return server, report
 }
 
+func TestDockerExcludedServerDeletion(t *testing.T) {
+	condition := &model.DockerCondition{Kind: "missing"}
+	old := &model.AlertRule{Rules: []*model.Rule{{Cover: model.RuleCoverAll, Docker: condition, Ignore: map[uint64]bool{8: true}}}}
+	next := &model.AlertRule{Rules: []*model.Rule{{Cover: model.RuleCoverAll, Docker: condition}}}
+	require.True(t, narrowerDockerScope(old, next, nil))
+	require.False(t, narrowerDockerScope(old, next, map[uint64]*model.Server{8: {}}))
+}
+
 func TestDockerMonitorRestartAndServerScope(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
@@ -444,16 +579,23 @@ func TestDockerMonitorRestartAndServerScope(t *testing.T) {
 	tick(3)
 	require.Len(t, m.watches, 1)
 	require.NotNil(t, m.watches[key])
-	m = &dockerMonitor{db: db}
 	clone := *rule
+	clone.UpdatedAt = now.Add(time.Millisecond)
+	keep := *rule.Rules[0]
+	keep.Ignore = map[uint64]bool{7: true}
+	clone.Rules = []*model.Rule{&keep}
 	rule = &clone
+	tick(6)
+	require.NotNil(t, m.watches[key])
+	require.Equal(t, now.Add(3*time.Second), m.watches[key].since)
+	m = &dockerMonitor{db: db}
 	tick(33)
 	w := m.watches[key]
 	require.NotNil(t, w)
 	require.Equal(t, now.Add(33*time.Second), w.since)
 	view := one.DockerInventory(now)
 	for sec := 36; sec <= 93; sec += 3 {
-		known, bad := w.observe(rule.Rules[0], view, model.DockerContainer{}, now.Add(time.Duration(sec)*time.Second))
+		known, bad := w.observe(rule.Rules[0], view, model.DockerContainer{AlertRevision: view.LastSeenSeq(key.name)}, now.Add(time.Duration(sec)*time.Second))
 		require.Equal(t, sec == 93, known && bad)
 	}
 	w.active, w.dirty = true, true
@@ -493,4 +635,92 @@ func TestDockerMonitorRestartAndServerScope(t *testing.T) {
 	var n int64
 	require.NoError(t, db.Model(&model.DockerAlertState{}).Count(&n).Error)
 	require.Zero(t, n)
+}
+
+// Simulate a restart between the first acknowledgement and the second reply.
+// Recipient order is intentionally unspecified.
+func TestDockerInFlightReceiptRestart(t *testing.T) {
+	for _, continuing := range []bool{true, false} {
+		t.Run(fmt.Sprint("continuing=", continuing), func(t *testing.T) {
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			require.NoError(t, err)
+			conn, err := db.DB()
+			require.NoError(t, err)
+			defer conn.Close()
+			require.NoError(t, db.AutoMigrate(&model.DockerAlertState{}))
+			prev, oldCache, oldAlerts := NotificationShared, Cache, Alerts
+			defer func() { NotificationShared, Cache, Alerts = prev, oldCache, oldAlerts }()
+			Cache = cache.New(time.Minute, 0)
+			server := &model.Server{Common: model.Common{ID: 7, UserID: 5}}
+			replaceServerSharedForSecurityTest(t, server)
+			replaceUserInfoMapForSecurityTest(t, map[uint64]model.UserInfo{5: {Role: model.RoleMember}})
+			enabled := true
+			a := &model.AlertRule{Common: model.Common{ID: 1, UserID: 5}, Enable: &enabled, NotificationGroupID: 3, TriggerMode: 1, Rules: []*model.Rule{{Type: "docker", Duration: 3, Docker: &model.DockerCondition{Kind: "missing"}}}}
+			Alerts = []*model.AlertRule{a}
+			nc := newNotificationClassWithItems(&model.Notification{Common: model.Common{ID: 1}}, &model.Notification{Common: model.Common{ID: 2}})
+			NotificationShared = nc
+			nc.UpdateGroup(&model.NotificationGroup{Common: model.Common{ID: 3}}, []uint64{1, 2})
+			entered, release := make(chan struct{}), make(chan struct{})
+			var first uint64
+			var delivered []uint64
+			nc.sendForTest = func(n *model.Notification, msg string, _ *model.Server) error {
+				if first == 0 {
+					first = n.ID
+					delivered = append(delivered, n.ID)
+					return nil
+				}
+				close(entered)
+				<-release
+				return errors.New("interrupted")
+			}
+			k := dockerWatchKey{a.ID, server.ID, "web"}
+			w := &dockerWatch{rule: a, owner: 5, id: strings.Repeat("a", 64)}
+			m := &dockerMonitor{db: db, slots: make(chan struct{}, 4), watches: map[dockerWatchKey]*dockerWatch{k: w}}
+			wait := func() {
+				require.Eventually(t, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return w.cancel == nil }, time.Second, time.Millisecond)
+			}
+			m.mu.Lock()
+			m.transition(k, w, server, true, true, time.Now())
+			m.mu.Unlock()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				close(release)
+				t.Fatal("no second send")
+			}
+			next := &dockerMonitor{db: db, slots: make(chan struct{}, 4)}
+			err = next.restore(map[uint64]*model.AlertRule{a.ID: a})
+			m.mu.Lock()
+			m.db = nil
+			m.mu.Unlock()
+			close(release)
+			wait()
+			require.NoError(t, err)
+			m, w = next, next.watches[k]
+			require.NotNil(t, w)
+			require.Contains(t, w.receipts, first)
+			var recovered []uint64
+			nc.sendForTest = func(n *model.Notification, msg string, _ *model.Server) error {
+				if strings.Contains(msg, "RECOVERED") {
+					assert.Contains(t, msg, "container aaaaaaaaaaaa")
+					recovered = append(recovered, n.ID)
+				} else {
+					delivered = append(delivered, n.ID)
+				}
+				return nil
+			}
+			if continuing {
+				m.mu.Lock()
+				m.transition(k, w, server, true, true, time.Now())
+				m.mu.Unlock()
+				wait()
+				require.ElementsMatch(t, []uint64{1, 2}, delivered)
+			}
+			m.mu.Lock()
+			m.visit(&dockerSample{server: server, view: model.DockerInventory{Status: "ready"}}, k, w, model.DockerContainer{Name: "web", ID: strings.Repeat("b", 64)}, time.Now())
+			m.mu.Unlock()
+			wait()
+			require.ElementsMatch(t, delivered, recovered)
+		})
+	}
 }

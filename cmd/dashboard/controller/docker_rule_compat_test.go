@@ -48,11 +48,13 @@ func TestDockerDeleteNodeInvalidatesSelection(t *testing.T) {
 	cleanup, uid := setupMCPTest(t)
 	defer cleanup()
 	db := singleton.DB
-	require.NoError(t, db.AutoMigrate(&model.AlertRule{}))
+	require.NoError(t, db.AutoMigrate(&model.AlertRule{}, &model.DockerAlertState{}))
 	host := &model.AlertRule{Common: model.Common{UserID: uid}, Rules: []*model.Rule{{Type: "cpu"}}}
 	docker := &model.AlertRule{Common: model.Common{UserID: uid}, Rules: []*model.Rule{{Type: "docker", Docker: &model.DockerCondition{Kind: "missing"}, Ignore: map[uint64]bool{7: true}}}}
 	require.NoError(t, db.Create(host).Error)
 	require.NoError(t, db.Create(docker).Error)
+	saved := model.DockerAlertState{RuleID: docker.ID, ServerID: 8, Name: "web", Revision: docker.UpdatedAt.UnixNano(), Active: true}
+	require.NoError(t, db.Create(&saved).Error)
 	original := singleton.Alerts
 	defer func() { singleton.Alerts = original }()
 	singleton.Alerts = []*model.AlertRule{host, docker}
@@ -79,6 +81,9 @@ func TestDockerDeleteNodeInvalidatesSelection(t *testing.T) {
 	latest := singleton.CopyAlertRules()
 	require.Equal(t, host.UpdatedAt.UnixNano(), latest[0].UpdatedAt.UnixNano())
 	require.Empty(t, latest[1].Rules[0].Ignore)
+	require.NoError(t, db.First(&saved).Error)
+	require.Equal(t, latest[1].UpdatedAt.UnixNano(), saved.Revision)
+	require.True(t, saved.Active)
 	old.Revisions[docker.ID] = latest[1].UpdatedAt
 	require.NoError(t, old.validate(rows))
 	require.NoError(t, remove(ruleSelection{IDs: []uint64{docker.ID}, Revisions: map[uint64]time.Time{docker.ID: latest[1].UpdatedAt}}))

@@ -59,6 +59,7 @@ type pendingDocker struct {
 	response chan *pb.DockerResponse
 }
 type dockerTicket struct {
+	rename             string
 	scope              *composeScope
 	token              string
 	digest             [32]byte
@@ -188,7 +189,7 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	}
 	if op.Token != "" {
 		plan := operations.plans[id]
-		key.until, key.scope = plan.until, plan.scope
+		key.until, key.scope, key.rename = plan.until, plan.scope, plan.rename
 		if key != plan || !now.Before(plan.until) {
 			operations.Unlock()
 			return nil, invalidDocker
@@ -284,6 +285,20 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 				key.scope = &composeScope{r.Project, r.Service, r.Replicas, r.Affected}
 				reply.Project, reply.Service, reply.Affected, reply.Replicas = r.Project, r.Service, r.Affected, int(r.Replicas)
 			} else {
+				if op.Action == "run" {
+					var proposed struct {
+						Name string `json:"container_name"`
+					}
+					if json.Unmarshal([]byte(op.YAML), &proposed) != nil || proposed.Name == "" {
+						return nil, invalidDocker
+					}
+					if proposed.Name != op.Name {
+						key.rename = proposed.Name
+					}
+					if !key.matchesRun(op.Name, r) {
+						return nil, invalidDocker
+					}
+				}
 				reply.Before, reply.After = r.Before, r.After
 			}
 			key.token = r.Token
@@ -302,7 +317,10 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 			if execute && (r.Code == "refused" || r.Code == "conflict") {
 				clearPause(id, op.Name)
 			}
-			if r.Code == "done" && op.Action == "delete" {
+			if r.Code == "done" && op.Action == "run" && !key.matchesRun(op.Name, r) {
+				return &DockerReply{Code: "uncertain"}, nil
+			}
+			if r.Code == "done" && (op.Action == "delete" || key.rename != "") {
 				pauseDocker(id, op.Name, true)
 				retireDockerTargets(id, []string{op.Name})
 			}
@@ -317,6 +335,14 @@ func ControlDocker(ctx context.Context, id, user uint64, login string, op Docker
 	}
 	return nil, invalidDocker
 }
+
+func (ticket dockerTicket) matchesRun(original string, r *pb.DockerResponse) bool {
+	if ticket.rename == "" {
+		return len(r.Removed)+len(r.Added) == 0
+	}
+	return len(r.Added) == 1 && r.Added[0] == ticket.rename && validMembers(r.Added) && len(r.Removed) == 1 && r.Removed[0] == original
+}
+
 func pauseDocker(id uint64, name string, deleted bool) {
 	pauseDockerNames(id, []string{name}, deleted)
 }
