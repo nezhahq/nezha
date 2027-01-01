@@ -641,6 +641,71 @@ msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr ""
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "Arrêt inattendu du conteneur"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "Le conteneur fonctionne de nouveau"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "Échec du contrôle d’état"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "Contrôle d’état réussi"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "Redémarrages fréquents"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "Fréquence des redémarrages revenue à la normale"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "Conteneur introuvable"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "Conteneur de nouveau détecté"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "Moteur indisponible"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "Moteur de nouveau disponible"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "Conteneur : %s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "Règle : %s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "Durée : %s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "Heure : %s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "Seuil de redémarrages : %d en %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr ""

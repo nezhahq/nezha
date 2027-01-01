@@ -341,7 +341,25 @@ func TestDockerCoverageFairAndBounded(t *testing.T) {
 	require.Empty(t, m.watches)
 }
 
+func TestDockerNotification(t *testing.T) {
+	withTestLocalizer(t, "zh_CN")
+	now := time.Date(2027, 1, 1, 12, 30, 0, 0, time.UTC)
+	server := &model.Server{Common: model.Common{ID: 7}, Name: "demo", GeoIP: &model.GeoIP{IP: model.IP{IPv4Addr: "192.0.2.1"}}}
+	p := &model.DockerCondition{Kind: "unhealthy"}
+	w := dockerWatch{
+		rule: &model.AlertRule{Common: model.Common{ID: 9}, Name: "web\nchecks", Rules: []*model.Rule{{Docker: p}}},
+		notifiedID: strings.Repeat("a", 64), incidentStart: now.Add(-65 * time.Second),
+	}
+	msg := w.message(server, "api", false, now)
+	require.Contains(t, msg, "🔴 [告警] Docker · 健康检查失败\n服务器：demo (#7)\n容器：api (aaaaaaaaaaaa)\n告警规则：web checks (#9)\n持续时间：1m5s\n时间：")
+	require.NotContains(t, msg, "IP")
+	require.Contains(t, w.message(server, "api", true, now), "🟢 [恢复] Docker · 健康检查已通过")
+	p.Kind = "engine"
+	require.NotContains(t, w.message(server, "", true, now), "容器：")
+}
+
 func TestDockerPartialRecovery(t *testing.T) {
+	withTestLocalizer(t, "en_US")
 	for _, scenario := range []string{"partial", "retry", "removed", "edited", "revoked", "redirect", "saturated"} {
 		t.Run(scenario, func(t *testing.T) {
 			before, oldCache, oldAlerts := NotificationShared, Cache, Alerts
@@ -359,8 +377,10 @@ func TestDockerPartialRecovery(t *testing.T) {
 			NotificationShared = nc
 			nc.UpdateGroup(&model.NotificationGroup{Common: model.Common{ID: 3}}, []uint64{1, 2})
 			alerts, recoveries := map[uint64]int{}, map[uint64]int{}
-			nc.sendForTest = func(n *model.Notification, text string, _ *model.Server) error {
-				if strings.Contains(text, "RECOVERED") {
+			nc.sendForTest = func(n *model.Notification, text string, target *model.Server) error {
+				assert.Equal(t, server.ID, target.ID)
+				assert.Equal(t, &model.GeoIP{}, target.GeoIP)
+				if strings.HasPrefix(text, "🟢 [Resolved]") {
 					recoveries[n.ID]++
 					return nil
 				}
@@ -640,6 +660,7 @@ func TestDockerMonitorRestartAndServerScope(t *testing.T) {
 // Simulate a restart between the first acknowledgement and the second reply.
 // Recipient order is intentionally unspecified.
 func TestDockerInFlightReceiptRestart(t *testing.T) {
+	withTestLocalizer(t, "en_US")
 	for _, continuing := range []bool{true, false} {
 		t.Run(fmt.Sprint("continuing=", continuing), func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -701,8 +722,9 @@ func TestDockerInFlightReceiptRestart(t *testing.T) {
 			require.Contains(t, w.receipts, first)
 			var recovered []uint64
 			nc.sendForTest = func(n *model.Notification, msg string, _ *model.Server) error {
-				if strings.Contains(msg, "RECOVERED") {
-					assert.Contains(t, msg, "container aaaaaaaaaaaa")
+				if strings.HasPrefix(msg, "🟢 [Resolved]") {
+					assert.Contains(t, msg, "Container: web (aaaaaaaaaaaa)")
+					assert.NotContains(t, msg, "Duration:")
 					recovered = append(recovered, n.ID)
 				} else {
 					delivered = append(delivered, n.ID)

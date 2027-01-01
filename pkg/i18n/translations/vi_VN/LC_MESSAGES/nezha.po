@@ -640,6 +640,71 @@ msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr ""
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "Container dừng đột ngột"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "Container đã chạy trở lại"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "Kiểm tra tình trạng thất bại"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "Kiểm tra tình trạng thành công"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "Khởi động lại thường xuyên"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "Tần suất khởi động lại đã trở lại bình thường"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "Không tìm thấy container"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "Đã phát hiện lại container"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "Động cơ không khả dụng"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "Động cơ đã hoạt động trở lại"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "Container: %s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "Quy tắc: %s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "Thời lượng: %s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "Thời gian: %s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "Ngưỡng khởi động lại: %d lần trong %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr ""

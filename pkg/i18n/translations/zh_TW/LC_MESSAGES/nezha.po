@@ -641,6 +641,71 @@ msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr "] 這些任務將無法正常執行,請進入後台重新修改儲存。"
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "容器意外停止"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "容器已恢復執行"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "健康檢查失敗"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "健康檢查已通過"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "容器頻繁重新啟動"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "重新啟動頻率已恢復正常"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "容器消失"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "已重新偵測到容器"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "引擎無法使用"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "引擎已恢復連線"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "容器：%s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "警示規則：%s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "持續時間：%s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "時間：%s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "重新啟動門檻：%d 次 / %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr "告警"

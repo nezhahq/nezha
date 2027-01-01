@@ -644,6 +644,71 @@ msgstr ""
 "] Эти задачи не будут выполняться должным образом. Исправьте их в панели "
 "управления администратора."
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "Контейнер неожиданно остановился"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "Контейнер снова работает"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "Проверка работоспособности не пройдена"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "Проверка работоспособности пройдена"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "Частые перезапуски"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "Частота перезапусков вернулась к норме"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "Контейнер не найден"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "Контейнер снова обнаружен"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "Движок недоступен"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "Движок снова доступен"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "Контейнер: %s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "Правило: %s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "Длительность: %s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "Время: %s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "Порог перезапусков: %d за %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr "Инцидент"

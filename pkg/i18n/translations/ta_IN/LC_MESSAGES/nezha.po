@@ -640,6 +640,71 @@ msgid ""
 "] These tasks will not execute properly. Fix them in the admin dashboard."
 msgstr "] இந்த பணிகள் சரியாக இயங்காது. நிர்வாக டாச்போர்டில் அவற்றை சரிசெய்யவும்."
 
+#: service/singleton/docker_alert.go:547
+msgid "Container stopped unexpectedly"
+msgstr "கொள்கலன் எதிர்பாராமல் நின்றது"
+
+#: service/singleton/docker_alert.go:545
+msgid "Container is running again"
+msgstr "கொள்கலன் மீண்டும் இயங்குகிறது"
+
+#: service/singleton/docker_alert.go:552
+msgid "Health check failed"
+msgstr "நிலைச் சோதனை தோல்வியடைந்தது"
+
+#: service/singleton/docker_alert.go:550
+msgid "Health check passed"
+msgstr "நிலைச் சோதனை வெற்றியடைந்தது"
+
+#: service/singleton/docker_alert.go:557
+msgid "Frequent restarts"
+msgstr "அடிக்கடி மறுதொடக்கம்"
+
+#: service/singleton/docker_alert.go:555
+msgid "Restart rate back to normal"
+msgstr "மறுதொடக்க விகிதம் இயல்பு நிலைக்குத் திரும்பியது"
+
+#: service/singleton/docker_alert.go:562
+msgid "Container missing"
+msgstr "கொள்கலனைக் காணவில்லை"
+
+#: service/singleton/docker_alert.go:560
+msgid "Container detected again"
+msgstr "கொள்கலன் மீண்டும் கண்டறியப்பட்டது"
+
+#: service/singleton/docker_alert.go:567
+msgid "Engine unavailable"
+msgstr "இயந்திரம் கிடைக்கவில்லை"
+
+#: service/singleton/docker_alert.go:565
+msgid "Engine available again"
+msgstr "இயந்திரம் மீண்டும் கிடைக்கிறது"
+
+#: service/singleton/docker_alert.go:589
+#, c-format
+msgid "Container: %s"
+msgstr "கொள்கலன்: %s"
+
+#: service/singleton/docker_alert.go:591
+#, c-format
+msgid "Rule: %s"
+msgstr "விதி: %s"
+
+#: service/singleton/docker_alert.go:596
+#, c-format
+msgid "Duration: %s"
+msgstr "கால அளவு: %s"
+
+#: service/singleton/docker_alert.go:601
+#, c-format
+msgid "Time: %s"
+msgstr "நேரம்: %s"
+
+#: service/singleton/docker_alert.go:594
+#, c-format
+msgid "Restart threshold: %d in %s"
+msgstr "மறுதொடக்க வரம்பு: %d முறை / %s"
+
 #: service/singleton/notification_format.go:61
 msgid "Incident"
 msgstr "நிகழ்வு"

@@ -32,6 +32,7 @@ type dockerWatch struct {
 	receipts                     map[uint64]time.Time
 	partial                      bool
 	incident                     uint64
+	incidentStart                time.Time // Observed locally. Never reconstruct a duration after a restart.
 	cancel                       context.CancelFunc
 	sending                      bool
 }
@@ -537,6 +538,70 @@ func (w *dockerWatch) complete(ok bool, now time.Time) {
 	}
 }
 
+func dockerEvent(kind string, resolved bool) string {
+	switch kind {
+	case "stopped":
+		if resolved {
+			return Localizer.T("Container is running again")
+		}
+		return Localizer.T("Container stopped unexpectedly")
+	case "unhealthy":
+		if resolved {
+			return Localizer.T("Health check passed")
+		}
+		return Localizer.T("Health check failed")
+	case "restart":
+		if resolved {
+			return Localizer.T("Restart rate back to normal")
+		}
+		return Localizer.T("Frequent restarts")
+	case "missing":
+		if resolved {
+			return Localizer.T("Container detected again")
+		}
+		return Localizer.T("Container missing")
+	case "engine":
+		if resolved {
+			return Localizer.T("Engine available again")
+		}
+		return Localizer.T("Engine unavailable")
+	}
+	return kind
+}
+
+func dockerLabel(name string, id uint64) string {
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		return fmt.Sprintf("#%d", id)
+	}
+	return fmt.Sprintf("%s (#%d)", name, id)
+}
+
+func (w *dockerWatch) message(server *model.Server, name string, resolved bool, now time.Time) string {
+	rule := w.rule.Rules[0]
+	event := dockerEvent(rule.Docker.Kind, resolved)
+	display := &model.Server{Name: dockerLabel(server.Name, server.ID)}
+	lines := []string{FormatAlertNotification(resolved, display, "Docker · "+event)}
+	if name != "" {
+		if len(w.notifiedID) >= 12 {
+			name += " (" + w.notifiedID[:12] + ")"
+		}
+		lines = append(lines, Localizer.Tf("Container: %s", name))
+	}
+	lines = append(lines, Localizer.Tf("Rule: %s", dockerLabel(w.rule.Name, w.rule.ID)))
+	if rule.Docker.Kind == "restart" && !resolved {
+		window := time.Duration(rule.Duration) * time.Second
+		lines = append(lines, Localizer.Tf("Restart threshold: %d in %s", rule.Docker.Count, window.String()))
+	} else if !w.incidentStart.IsZero() && now.After(w.incidentStart) {
+		lines = append(lines, Localizer.Tf("Duration: %s", now.Sub(w.incidentStart).Round(time.Second).String()))
+	}
+	if Loc != nil {
+		now = now.In(Loc)
+	}
+	lines = append(lines, Localizer.Tf("Time: %s", now.Format("2006-01-02 15:04:05 -0700")))
+	return strings.Join(lines, "\n")
+}
+
 func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *model.Server, known, bad bool, now time.Time) {
 	if w.cancel != nil {
 		if !known || bad != w.sending {
@@ -580,20 +645,15 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 	if w.incident == 0 {
 		m.serial++
 		w.incident = m.serial
+		w.incidentStart = w.since
 	}
 	a := w.rule
-	phase := "ALERT"
-	if !bad {
-		phase = "RECOVERED"
-	}
-	target := ""
 	if w.notifiedID == "" {
 		w.notifiedID = w.id
 	}
-	if len(w.notifiedID) >= 12 {
-		target = " container " + w.notifiedID[:12]
-	}
-	message := fmt.Sprintf("[Docker %s] %s · rule #%d · server #%d%s", phase, a.Rules[0].Docker.Kind, a.ID, server.ID, target)
+	message := w.message(server, k.name, !bad, now)
+	// Empty GeoIP lets native IP placeholders expand to empty strings without exposing addresses.
+	target := NotificationServer(server, model.RuntimeSnapshot{GeoIP: &model.GeoIP{}})
 	label := fmt.Sprintf("docker-%d-%d-%d-%t", a.ID, server.ID, w.incident, bad)
 	owner := w.owner
 	guard := func() bool {
@@ -623,7 +683,7 @@ func (m *dockerMonitor) transition(k dockerWatchKey, w *dockerWatch, server *mod
 	w.sending, w.cancel = bad, cancel
 	go func() {
 		defer func() { <-m.slots }()
-		ok := guard() && NotificationShared.sendNotification(ctx, a.NotificationGroupID, message, label)
+		ok := guard() && NotificationShared.sendNotification(ctx, a.NotificationGroupID, message, label, target)
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		w.complete(ok, time.Now())
